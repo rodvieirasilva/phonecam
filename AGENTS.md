@@ -222,3 +222,15 @@ cd pkgbuild && makepkg -fsi
 PhoneCam is integrated into the official Omarchy setup:
 - **Menu Shortcut**: Defined in `~/.config/omarchy/extensions/omarchy-menu.jsonc` under IDs `"phonecam"` and `"phonecam-tui"`.
 - **System Provisioning**: Registered in `/home/rvs/dev/scripts/setup-asus.sh` so full machine re-provisioning automatically builds and installs PhoneCam.
+
+---
+
+## Secret Scanning (Pre-Commit Gate)
+
+Before committing or pushing, always run:
+
+```bash
+mise run secrets
+```
+
+Ensure zero leaked credentials or secrets (`gitleaks`) are present in the workspace or git history.
