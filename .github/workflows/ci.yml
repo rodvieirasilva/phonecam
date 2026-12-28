@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install system dependencies
         run: |
@@ -26,7 +26,8 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
             libgtk-4-dev libadwaita-1-dev libv4l-dev ffmpeg desktop-file-utils \
-            imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core v4l2loopback-dkms
+            imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core \
+            v4l2loopback-dkms xvfb shellcheck
           sudo modprobe v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 || true
           sudo chmod 666 /dev/video10 2>/dev/null || true
           echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/phonecam-ci
@@ -39,8 +40,18 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Install cargo-llvm-cov & cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-audit
+
+      - name: Shell Script Static Analysis (ShellCheck & bash -n)
+        run: |
+          for f in scripts/*.sh tests/*.sh; do bash -n "$f"; done
+          shellcheck -S warning scripts/*.sh tests/*.sh
+
+      - name: Dependency Security Audit (cargo-audit)
+        run: cargo audit
 
       - name: Rust Format Check (rustfmt)
         run: cargo fmt --check
@@ -49,21 +60,21 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Build Release Binary (x86_64)
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Build ARM64 Binary (aarch64)
         run: |
           rustup target add aarch64-unknown-linux-musl
-          RUSTFLAGS="-C linker=rust-lld" cargo build --target aarch64-unknown-linux-musl --release --no-default-features
+          RUSTFLAGS="-C linker=rust-lld" cargo build --target aarch64-unknown-linux-musl --release --no-default-features --locked
 
-      - name: Run Full Unit & Integration Test Suite
-        run: cargo test --all-targets
+      - name: Run Full Unit & Integration Test Suite (with Xvfb for GTK4)
+        run: xvfb-run -a cargo test --all-targets
 
       - name: Run Fake Phone E2E Test Suite
         run: cargo test --test fake_phone_e2e
 
       - name: Run Native GTK4 & UI Simulation Suite
-        run: ./tests/test-ui.sh
+        run: xvfb-run -a ./tests/test-ui.sh
 
       - name: Run Terminal TUI Dashboard E2E
         run: ./tests/test-tui-e2e.sh
@@ -74,8 +85,10 @@ jobs:
       - name: Run Performance, Memory, CPU & Teardown E2E
         run: ./tests/test-perf-e2e.sh
 
-      - name: Run CLI & Asset E2E Test Suite
+      - name: Run CLI, Packaging & Asset E2E Test Suite
+        env:
+          PHONECAM_E2E_SKIP_SUBSUITES: "1"
         run: ./tests/test-e2e.sh
 
       - name: Test Coverage (cargo-llvm-cov)
-        run: cargo llvm-cov --all-targets --summary-only
+        run: xvfb-run -a cargo llvm-cov --all-targets --summary-only

@@ -64,10 +64,6 @@ fn test_installer_install_and_uninstall_lifecycle() {
     let user_config = temp_dir.join(".config/phonecam/config.toml");
     assert!(user_config.exists());
 
-    // Verify resources
-    let qml_file = temp_dir.join(".local/share/phonecam/ui/Main.qml");
-    assert!(qml_file.exists());
-
     // 2. Test idempotency (installing again succeeds)
     assert!(Installer::install_to(&temp_dir, &fake_bin, false).is_ok());
 
@@ -93,4 +89,10 @@ fn test_installer_uninstall_empty_directory() {
     assert!(Installer::uninstall_from(&temp_dir, false).is_ok());
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_installer_dry_run_modes() {
+    assert!(Installer::install_with_options(false, true).is_ok());
+    assert!(Installer::uninstall_with_options(false, true).is_ok());
 }

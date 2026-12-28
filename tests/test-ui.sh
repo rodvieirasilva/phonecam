@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# tests/test-ui.sh - Qt Quick UI Test Suite with Button Click Simulation & TestIDs
+# tests/test-ui.sh - Native GTK4 / Libadwaita UI Test Suite (Click & TestIDs)
 # ==============================================================================
 
 set -euo pipefail
@@ -14,15 +14,6 @@ echo "=========================================================="
 
 echo "==> Running cargo test --test ui_test..."
 cargo test --test ui_test -- --nocapture
-
-if command -v qmltestrunner >/dev/null 2>&1 || [ -x "/usr/lib/qt6/bin/qmltestrunner" ]; then
-    echo ""
-    echo "=========================================================="
-    echo "  PhoneCam Legacy QML UI Verification"
-    echo "=========================================================="
-    QML_RUNNER="$(command -v qmltestrunner || echo /usr/lib/qt6/bin/qmltestrunner)"
-    QT_QPA_PLATFORM=offscreen "$QML_RUNNER" -input tests/tst_ui.qml || true
-fi
 
 echo "=========================================================="
 echo "  [PASS] All UI Tests Passed Successfully!"

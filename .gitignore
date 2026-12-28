@@ -1,6 +1,6 @@
 # Rust build artifacts
 /target
-Cargo.lock
+.build/
 
 # Runtime logs & temporary files
 *.log

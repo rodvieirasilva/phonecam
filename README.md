@@ -5,7 +5,7 @@
 <h1 align="center">PhoneCam</h1>
 
 <p align="center">
-  <a href="https://github.com/omacom/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.2.2-blue.svg?style=flat-square" alt="Version v0.2.2"></a>
+  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.2.2-blue.svg?style=flat-square" alt="Version v0.2.2"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-orange.svg?style=flat-square" alt="Rust 2024">
   <img src="https://img.shields.io/badge/Platform-Omarchy_Linux-purple.svg?style=flat-square" alt="Omarchy Linux">
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="MIT License">
@@ -157,7 +157,7 @@ You can install PhoneCam directly without requiring Rust or Cargo:
 
 ```bash
 # 1. Download release archive for your architecture (x86_64 or aarch64 / arm64)
-curl -LO https://github.com/omacom/phonecam/releases/download/v0.2.2/phonecam-v0.2.2-x86_64-linux.tar.gz
+curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.2.2/phonecam-v0.2.2-x86_64-linux.tar.gz
 
 # 2. Extract archive
 tar -xzf phonecam-v0.2.2-x86_64-linux.tar.gz
@@ -332,8 +332,8 @@ PhoneCam includes an interactive WebRTC test page (`tests/webcam-test.html`) des
 - **Interactive Test**: Open `tests/webcam-test.html` in your browser to inspect camera device enumeration, video metadata, and live stream frame rates.
 - **Automated Headless Test**: Run `mise run test:browser` to automatically launch an isolated browser instance and verify that WebRTC actively binds to `/dev/video10`.
 
-### UI TestIDs (`widget_name` / `objectName`) Reference
-For end-to-end automation and testing, all interactive elements in `src/ui/gtk_app.rs` and `src/ui/Main.qml` expose standard test IDs:
+### UI TestIDs (`widget_name`) Reference
+For end-to-end automation and testing, all interactive elements in `src/ui/widgets.rs` expose standard test IDs:
 
 | TestID (`objectName`) | Control Type | Description |
 | :--- | :--- | :--- |

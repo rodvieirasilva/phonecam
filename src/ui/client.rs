@@ -1,0 +1,199 @@
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::time::Duration;
+
+use crate::config::{DEFAULT_BIND_HOST, DEFAULT_HTTP_TIMEOUT_MS};
+
+#[derive(Debug, Clone)]
+pub struct LocalApiClient {
+    pub host: String,
+    pub port: u16,
+    pub timeout_ms: u64,
+    pub api_token: Option<String>,
+}
+
+impl LocalApiClient {
+    pub fn new(host: String, port: u16, timeout_ms: u64, api_token: Option<String>) -> Self {
+        Self {
+            host,
+            port,
+            timeout_ms: timeout_ms.max(100),
+            api_token,
+        }
+    }
+
+    pub fn loopback(port: u16) -> Self {
+        Self::new(
+            DEFAULT_BIND_HOST.to_string(),
+            port,
+            DEFAULT_HTTP_TIMEOUT_MS,
+            None,
+        )
+    }
+
+    fn socket_addr(&self) -> SocketAddr {
+        let ip = self
+            .host
+            .parse::<IpAddr>()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        SocketAddr::new(ip, self.port)
+    }
+
+    fn auth_header(&self) -> String {
+        match self.api_token {
+            Some(ref tok) if !tok.is_empty() => format!("Authorization: Bearer {tok}\r\n"),
+            _ => String::new(),
+        }
+    }
+
+    pub fn get(&self, path: &str) -> Result<serde_json::Value, String> {
+        let timeout = Duration::from_millis(self.timeout_ms);
+        let mut stream =
+            TcpStream::connect_timeout(&self.socket_addr(), timeout).map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(timeout))
+            .map_err(|e| e.to_string())?;
+        stream
+            .set_write_timeout(Some(timeout))
+            .map_err(|e| e.to_string())?;
+
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {}:{}\r\n{}Connection: close\r\n\r\n",
+            self.host,
+            self.port,
+            self.auth_header()
+        );
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| e.to_string())?;
+
+        let mut resp = String::new();
+        stream
+            .read_to_string(&mut resp)
+            .map_err(|e| e.to_string())?;
+
+        parse_http_response(&resp)
+    }
+
+    pub fn post(
+        &self,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        let timeout = Duration::from_millis(self.timeout_ms);
+        let mut stream =
+            TcpStream::connect_timeout(&self.socket_addr(), timeout).map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(timeout))
+            .map_err(|e| e.to_string())?;
+        stream
+            .set_write_timeout(Some(timeout))
+            .map_err(|e| e.to_string())?;
+
+        let body_str = body.map(|b| b.to_string()).unwrap_or_default();
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {}:{}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            self.host,
+            self.port,
+            self.auth_header(),
+            body_str.len(),
+            body_str
+        );
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| e.to_string())?;
+
+        let mut resp = String::new();
+        stream
+            .read_to_string(&mut resp)
+            .map_err(|e| e.to_string())?;
+
+        parse_http_response(&resp)
+    }
+}
+
+/// Parse an HTTP/1.1 response, enforcing 2xx status codes and decoding chunked/plain JSON bodies.
+pub fn parse_http_response(raw: &str) -> Result<serde_json::Value, String> {
+    let Some((head, raw_body)) = raw.split_once("\r\n\r\n") else {
+        return Err("Invalid HTTP response (missing header separator)".to_string());
+    };
+
+    let status_line = head.lines().next().unwrap_or("");
+    let status_code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("Malformed HTTP status line: '{status_line}'"))?;
+
+    let is_chunked = head.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+
+    let decoded_body = if is_chunked {
+        decode_chunked_body(raw_body)
+    } else {
+        raw_body.to_string()
+    };
+
+    let trimmed = decoded_body.trim();
+    if !(200..300).contains(&status_code) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed)
+            && let Some(err_msg) = json.get("error").and_then(|v| v.as_str())
+        {
+            return Err(format!("HTTP {status_code}: {err_msg}"));
+        }
+        return Err(format!(
+            "HTTP {status_code}: {}",
+            if trimmed.is_empty() {
+                status_line
+            } else {
+                trimmed
+            }
+        ));
+    }
+
+    if trimmed.is_empty() {
+        return Ok(serde_json::json!({ "success": true }));
+    }
+
+    serde_json::from_str(trimmed)
+        .map_err(|e| format!("Invalid JSON response (HTTP {status_code}): {e}"))
+}
+
+fn decode_chunked_body(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some((size_line, after_size)) = rest.split_once("\r\n") {
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        if size == 0 {
+            break;
+        }
+        if after_size.len() < size {
+            out.push_str(after_size);
+            break;
+        }
+        out.push_str(&after_size[..size]);
+        rest = after_size[size..].strip_prefix("\r\n").unwrap_or("");
+    }
+    out
+}
+
+pub fn http_get(port: u16, path: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    LocalApiClient::loopback(port)
+        .get(path)
+        .map_err(|e| e.into())
+}
+
+pub fn http_post(
+    port: u16,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    LocalApiClient::loopback(port)
+        .post(path, body)
+        .map_err(|e| e.into())
+}

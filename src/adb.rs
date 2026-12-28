@@ -2,6 +2,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 
+use crate::config::validate_wifi_address;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub serial: String,
@@ -271,12 +273,9 @@ pub fn list_cameras(serial: Option<&str>) -> Result<Vec<CameraInfo>> {
 
 /// Connect to Android device over Wi-Fi via ADB TCP/IP (e.g. "192.168.1.50:5555")
 pub fn connect_wifi(ip_port: &str) -> Result<String> {
-    let target = ip_port.trim();
-    if target.is_empty() {
-        anyhow::bail!("Target IP or IP:PORT is empty");
-    }
+    let target = validate_wifi_address(ip_port)?;
     let output = Command::new("adb")
-        .args(["connect", target])
+        .args(["connect", &target])
         .output()
         .context("Failed to run 'adb connect'")?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -299,6 +298,9 @@ pub fn connect_wifi(ip_port: &str) -> Result<String> {
 
 /// Enable TCP/IP listening mode on currently connected USB device
 pub fn enable_tcpip(port: u16) -> Result<String> {
+    if port == 0 {
+        anyhow::bail!("ADB TCP/IP port must be greater than 0");
+    }
     let output = Command::new("adb")
         .args(["tcpip", &port.to_string()])
         .output()
@@ -327,9 +329,10 @@ pub fn disconnect_wifi(ip_port: Option<&str>) -> Result<String> {
     let mut cmd = Command::new("adb");
     cmd.arg("disconnect");
     if let Some(target) = ip_port {
-        let t = target.trim();
-        if !t.is_empty() {
-            cmd.arg(t);
+        let trimmed = target.trim();
+        if !trimmed.is_empty() {
+            let validated = validate_wifi_address(trimmed)?;
+            cmd.arg(validated);
         }
     }
     let output = cmd.output().context("Failed to run 'adb disconnect'")?;

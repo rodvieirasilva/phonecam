@@ -43,19 +43,53 @@ fn test_http_post_offline() {
     assert!(res.is_err());
 }
 
+#[test]
+fn test_parse_http_response_status_and_errors() {
+    let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true}";
+    assert_eq!(parse_http_response(ok).unwrap()["success"], true);
+
+    let err_json = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"success\":false,\"error\":\"bad payload\"}";
+    let err = parse_http_response(err_json).unwrap_err();
+    assert!(err.contains("HTTP 400"));
+    assert!(err.contains("bad payload"));
+
+    let err_500 = "HTTP/1.1 500 Internal Server Error\r\n\r\ncrashed";
+    let err = parse_http_response(err_500).unwrap_err();
+    assert!(err.contains("HTTP 500"));
+
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"success\":true}\r\n0\r\n\r\n";
+    assert_eq!(parse_http_response(chunked).unwrap()["success"], true);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_gtk_ui_widget_tree_and_interactions() {
-    // Isolate HOME so tests run with fresh default config
+    // Isolate HOME and XDG paths so tests run with fresh default config
     let orig_home = std::env::var("HOME").ok();
+    let orig_xdg_config = std::env::var("XDG_CONFIG_HOME").ok();
+    let orig_xdg_state = std::env::var("XDG_STATE_HOME").ok();
     let test_dir = std::env::temp_dir().join(format!("phonecam_ui_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&test_dir);
     let _ = std::fs::create_dir_all(&test_dir);
-    unsafe { std::env::set_var("HOME", &test_dir) };
+    unsafe {
+        std::env::set_var("HOME", &test_dir);
+        std::env::set_var("XDG_CONFIG_HOME", test_dir.join(".config"));
+        std::env::set_var("XDG_STATE_HOME", test_dir.join(".local/state"));
+    }
 
     // If running in a strictly displayless environment where GTK cannot initialize, return gracefully
     if gtk4::init().is_err() || adw::init().is_err() {
         if let Some(h) = orig_home {
             unsafe { std::env::set_var("HOME", h) };
+        }
+        if let Some(x) = orig_xdg_config {
+            unsafe { std::env::set_var("XDG_CONFIG_HOME", x) };
+        } else {
+            unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
+        }
+        if let Some(s) = orig_xdg_state {
+            unsafe { std::env::set_var("XDG_STATE_HOME", s) };
+        } else {
+            unsafe { std::env::remove_var("XDG_STATE_HOME") };
         }
         let _ = std::fs::remove_dir_all(&test_dir);
         eprintln!("GTK4 / Libadwaita could not initialize display. Skipping UI test.");
@@ -197,6 +231,14 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
         find_widget_by_name(root, "text-stream-status").expect("text-stream-status must exist");
     let logs_row: adw::ActionRow =
         find_widget_by_name(root, "row-logs").expect("row-logs must exist");
+    let build_row: adw::ActionRow =
+        find_widget_by_name(root, "row-build-info").expect("row-build-info must exist");
+    assert!(
+        build_row
+            .subtitle()
+            .unwrap()
+            .contains(env!("CARGO_PKG_VERSION"))
+    );
 
     // 2. Initial state verification
     assert_eq!(dev_row.title(), "Detecting Smartphone...");
@@ -285,6 +327,16 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
 
     if let Some(h) = orig_home {
         unsafe { std::env::set_var("HOME", h) };
+    }
+    if let Some(x) = orig_xdg_config {
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", x) };
+    } else {
+        unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
+    }
+    if let Some(s) = orig_xdg_state {
+        unsafe { std::env::set_var("XDG_STATE_HOME", s) };
+    } else {
+        unsafe { std::env::remove_var("XDG_STATE_HOME") };
     }
     let _ = std::fs::remove_dir_all(&test_dir);
 }

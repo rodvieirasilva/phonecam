@@ -171,7 +171,7 @@ echo "==> Step 4: Verifying camera enumeration and WebRTC attachment..."
 FOUND_DEVICE=false
 ATTACHED_DEVICE=false
 
-for i in $(seq 1 40); do
+for _ in $(seq 1 40); do
     if [ ! -f "$STDERR_LOG" ]; then
         sleep 0.2
         continue

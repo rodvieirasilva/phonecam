@@ -46,8 +46,12 @@ Agents modifying or extending PhoneCam must adhere to the following core invaria
 ```text
 phonecam/
 ├── Cargo.toml                # Rust crate dependencies and build profiles
+├── Cargo.lock                # Committed lockfile for reproducible & --locked builds
+├── build.rs                  # Compile-time Git SHA & UTC build timestamp injector
 ├── config.example.toml       # Template configuration file with all supported options
+├── RELEASE.md                # Release, pre-flight gates & rollback runbook
 ├── assets/
+│   ├── icon.png              # Standard repo icon copy (512x512)
 │   ├── phonecam.svg          # Primary vector logo
 │   ├── phonecam.png          # 512x512 rendered raster icon
 │   ├── screenshot-gui.png    # Live GTK4 desktop screenshot
@@ -68,12 +72,14 @@ phonecam/
 │   ├── pipeline.rs           # scrcpy/ffmpeg stream lifecycle, filters, PIDs
 │   ├── server.rs             # Internal HTTP REST IPC for frontend
 │   ├── tui.rs                # Crossterm terminal UI with any-key auto-detach
-│   ├── ui/                   # Unified desktop UI module
+│   ├── ui/                   # Unified native GTK4 / Libadwaita desktop UI module
 │   │   ├── mod.rs            # Desktop UI entry points
-│   │   ├── gtk_app.rs        # Adwaita application, widgets, theming & event loop
-│   │   ├── theme.css         # GTK4 / Libadwaita Omarchy theme template
-│   │   └── Main.qml          # Declarative UI layout specification
-│   └── util.rs               # Privilege escalation & Omarchy theme detection
+│   │   ├── theme.rs          # Omarchy palette loading, CSS rendering & inotify watcher
+│   │   ├── client.rs         # Local REST IPC client with Bearer auth & HTTP status parsing
+│   │   ├── widgets.rs        # GTK4 / Libadwaita widget tree construction & testIDs
+│   │   ├── gtk_app.rs        # Event wiring, non-blocking async polling & lifecycle
+│   │   └── theme.css         # GTK4 / Libadwaita Omarchy theme template
+│   └── util.rs               # XDG paths, atomic writes, privilege escalation & theming
 ├── tests/
 │   ├── adb_tests.rs          # ADB device & camera parsing tests
 │   ├── cli_tests.rs          # CLI flag & parser tests
@@ -86,8 +92,7 @@ phonecam/
 │   ├── ui_test.rs            # GTK4 / Libadwaita UI & widget click simulation tests
 │   ├── util_tests.rs         # Theme & environment utility tests
 │   ├── v4l2_tests.rs         # Device node & module tests
-│   ├── tst_ui.qml            # Qt Quick UI TestSuite with simulated button clicks & testIDs
-│   ├── test-ui.sh            # UI test runner (GTK4 & QML)
+│   ├── test-ui.sh            # Native GTK4 UI test runner
 │   ├── test-tui-e2e.sh       # Terminal TUI dashboard PTY & keypress E2E test
 │   ├── test-ocr-e2e.sh       # Synthetic camera stream transformations OCR E2E verification
 │   ├── test-perf-e2e.sh      # Memory usage (RSS), CPU benchmarks, and teardown E2E tests

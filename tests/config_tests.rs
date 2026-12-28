@@ -66,6 +66,7 @@ fn test_config_json_serialization() {
         preview: true,
         torch: false,
         port: 41800,
+        ..Default::default()
     };
 
     let serialized = serde_json::to_string(&cfg).expect("Serialization failed");
@@ -145,4 +146,51 @@ fn test_config_template_parsing() {
     assert_eq!(loaded.resolution, "1920x1080");
     assert_eq!(loaded.rotation, 0);
     assert!(!loaded.auto_start);
+    assert!(loaded.cors_allowed_origins.is_empty());
+    assert_eq!(loaded.adb_tcpip_port, 5555);
+}
+
+#[test]
+fn test_config_validation_and_build_info() {
+    use phonecam::config::*;
+
+    assert!(AppConfig::default().validate().is_ok());
+
+    // Reject shell / modprobe injection in card_label
+    assert!(validate_card_label("PhoneCam; rm -rf /").is_err());
+    assert!(validate_card_label("").is_err());
+    assert!(validate_card_label("PhoneCam Virtual Camera").is_ok());
+
+    // Facing / rotation / resolution / crop / ar
+    assert!(validate_facing("back").is_ok());
+    assert!(validate_facing("sideways").is_err());
+    assert!(validate_rotation(90).is_ok());
+    assert!(validate_rotation(45).is_err());
+    assert!(validate_resolution("1920x1080").is_ok());
+    assert!(validate_resolution("notares").is_err());
+    assert!(validate_crop("1920:1080:0:0").is_ok());
+    assert!(validate_crop("bad:crop").is_err());
+    assert!(validate_camera_ar("16:9").is_ok());
+    assert!(validate_camera_ar("sensor").is_ok());
+    assert!(validate_camera_ar("invalid").is_err());
+
+    // Wi-Fi address & bind host
+    assert!(validate_wifi_address("192.168.1.50:5555").is_ok());
+    assert!(validate_wifi_address("-s evil").is_err());
+    assert!(validate_wifi_address("192.168.1.50;id").is_err());
+    assert!(validate_bind_host("127.0.0.1").is_ok());
+    assert!(validate_bind_host("not a host").is_err());
+
+    // CORS CSV parsing
+    assert_eq!(
+        parse_cors_origins_csv("http://localhost:3000, https://example.com , "),
+        vec!["http://localhost:3000", "https://example.com"]
+    );
+
+    // Build metadata
+    let info = build_info();
+    assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+    assert!(!info.git_sha.is_empty());
+    assert!(!info.build_timestamp.is_empty());
+    assert!(info.release_url.contains("rodvieirasilva/phonecam"));
 }

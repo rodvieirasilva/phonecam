@@ -22,33 +22,33 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libv4l-dev libgtk-4-dev libadwaita-1-dev
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libv4l-dev libgtk-4-dev libadwaita-1-dev pkg-config
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build Release Binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Package Release Assets
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
           ARCHIVE="phonecam-${TAG_NAME}-${{ matrix.arch }}-linux.tar.gz"
-          
-          mkdir -p dist/package/ui
+
+          mkdir -p dist/package
           cp target/release/phonecam dist/package/
-          cp -f src/ui/Main.qml dist/package/ui/
-          cp -r assets dist/package/
-          cp -r pkgbuild dist/package/
-          cp -r scripts dist/package/
+          cp -R assets dist/package/
+          cp -R pkgbuild dist/package/
+          cp -R scripts dist/package/
           cp config.example.toml dist/package/
           cp README.md dist/package/
           cp AGENTS.md dist/package/
+          cp RELEASE.md dist/package/
           cp LICENSE dist/package/
 
           tar -czvf "${ARCHIVE}" -C dist/package .
@@ -59,7 +59,7 @@ jobs:
           mv "${ARCHIVE}.sha256" artifacts/
 
       - name: Upload Package Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: package-${{ matrix.arch }}
           path: artifacts/*
@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all package artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v6
         with:
           pattern: package-*
           merge-multiple: true

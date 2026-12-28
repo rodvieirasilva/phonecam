@@ -159,7 +159,7 @@ echo "  [PASS] Memory RSS (${RSS_MB} MB) is well within performance limits (< 50
 
 # Sample memory 5 times over 1 second to verify no runaway leak
 SAMPLES=()
-for i in {1..5}; do
+for _ in {1..5}; do
     SAMPLES+=("$(grep -i "VmRSS" "/proc/$PC_PID/status" | awk '{print $2}')")
     sleep 0.2
 done

@@ -1,10 +1,19 @@
 use clap::{Parser, Subcommand};
 
+const VERSION_STR: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("PHONECAM_GIT_SHA"),
+    ", ",
+    env!("PHONECAM_BUILD_TIMESTAMP"),
+    ")"
+);
+
 #[derive(Parser, Debug, Clone, PartialEq, Eq)]
 #[command(
     name = "phonecam",
     author = "Rodrigo Vieira",
-    version = env!("CARGO_PKG_VERSION"),
+    version = VERSION_STR,
     about = "High-performance smartphone webcam virtual device manager for Omarchy"
 )]
 pub struct Cli {
@@ -34,6 +43,10 @@ pub struct Cli {
     /// List available camera IDs from connected smartphone
     #[arg(long)]
     pub list_cameras: bool,
+
+    /// Emit machine-readable JSON output for CLI inspection commands (--status, --list-cameras, version)
+    #[arg(long)]
+    pub json: bool,
 
     /// Camera facing direction: 'back' or 'front'
     #[arg(long, short = 'f', default_value = "back")]
@@ -91,31 +104,87 @@ pub struct Cli {
     #[arg(long)]
     pub wifi: Option<String>,
 
-    /// Enable ADB TCP/IP mode on USB device (default port: 5555)
+    /// Enable ADB TCP/IP mode on USB device (default port from config/env: 5555)
     #[arg(long)]
     pub tcpip: Option<Option<u16>>,
 
     /// Virtual video device number (e.g. 10 for /dev/video10)
-    #[arg(long, default_value_t = 10)]
+    #[arg(long, env = "PHONECAM_VIDEO_NR", default_value_t = 10)]
     pub video_nr: u32,
 
+    /// Virtual webcam card label exposed to Linux applications
+    #[arg(long, env = "PHONECAM_CARD_LABEL")]
+    pub card_label: Option<String>,
+
+    /// v4l2loopback max_buffers parameter
+    #[arg(long, env = "PHONECAM_V4L2_MAX_BUFFERS")]
+    pub v4l2_max_buffers: Option<u32>,
+
+    /// Internal HTTP API server bind host (default: 127.0.0.1)
+    #[arg(long, env = "PHONECAM_BIND_HOST")]
+    pub bind_host: Option<String>,
+
     /// Internal HTTP API server port
-    #[arg(long, default_value_t = 41789)]
+    #[arg(long, env = "PHONECAM_PORT", default_value_t = 41789)]
     pub port: u16,
+
+    /// Allowed CORS origins for the local HTTP API (repeatable or comma-separated via PHONECAM_CORS_ORIGINS; empty disables CORS)
+    #[arg(
+        long = "cors-origin",
+        env = "PHONECAM_CORS_ORIGINS",
+        value_delimiter = ','
+    )]
+    pub cors_origins: Vec<String>,
+
+    /// Default ADB TCP/IP port when enabling wireless mode
+    #[arg(long, env = "PHONECAM_ADB_TCPIP_PORT")]
+    pub adb_tcpip_port: Option<u16>,
+
+    /// Background health-monitor check interval in milliseconds
+    #[arg(long, env = "PHONECAM_HEALTH_INTERVAL_MS")]
+    pub health_interval_ms: Option<u64>,
+
+    /// GUI status polling interval in milliseconds
+    #[arg(long, env = "PHONECAM_POLL_INTERVAL_MS")]
+    pub poll_interval_ms: Option<u64>,
+
+    /// GUI local IPC HTTP timeout in milliseconds
+    #[arg(long, env = "PHONECAM_HTTP_TIMEOUT_MS")]
+    pub http_timeout_ms: Option<u64>,
+
+    /// Log verbosity level (silent, error, warn, info, debug, trace)
+    #[arg(long, env = "LOG_LEVEL")]
+    pub log_level: Option<String>,
+
+    /// Stream subprocess log file path (default: ${XDG_STATE_HOME:-~/.local/state}/phonecam/phonecam.log)
+    #[arg(long, env = "PHONECAM_LOG_FILE")]
+    pub log_file: Option<String>,
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum Commands {
+    /// Print build version, commit SHA, UTC timestamp, and release URL
+    Version {
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
+    },
     /// Install PhoneCam binary, desktop launcher, icons, and configuration
     Install {
         /// Install only for the current user without system root configuration
         #[arg(long)]
         user: bool,
+        /// Show planned installation actions without modifying files
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Uninstall PhoneCam and clean up system and user files
     Uninstall {
         /// Uninstall only user files without modifying system directories
         #[arg(long)]
         user: bool,
+        /// Show planned removal actions without deleting files
+        #[arg(long)]
+        dry_run: bool,
     },
 }

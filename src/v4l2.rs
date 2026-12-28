@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::{info, warn};
 
+use crate::config::{DEFAULT_V4L2_MAX_BUFFERS, validate_card_label};
 use crate::util::run_elevated;
 
 /// Check if v4l2loopback module is currently loaded in the kernel
@@ -28,6 +29,26 @@ pub fn is_device_present(video_nr: u32) -> bool {
 /// If the device already exists (e.g. from boot autoload or udev rule),
 /// no root / sudo elevation is triggered.
 pub fn setup_loopback_device(video_nr: u32, card_label: &str) -> Result<PathBuf> {
+    setup_loopback_device_with_buffers(video_nr, card_label, DEFAULT_V4L2_MAX_BUFFERS)
+}
+
+/// Ensure v4l2loopback is loaded with a configurable `max_buffers` value.
+pub fn setup_loopback_device_with_buffers(
+    video_nr: u32,
+    card_label: &str,
+    max_buffers: u32,
+) -> Result<PathBuf> {
+    if video_nr > 128 {
+        anyhow::bail!("Invalid video_nr '{}': must be between 0 and 128", video_nr);
+    }
+    validate_card_label(card_label)?;
+    if max_buffers == 0 || max_buffers > 32 {
+        anyhow::bail!(
+            "Invalid max_buffers '{}': must be between 1 and 32",
+            max_buffers
+        );
+    }
+
     let dev_path = format!("/dev/video{}", video_nr);
     let dev_buf = PathBuf::from(&dev_path);
 
@@ -62,6 +83,7 @@ pub fn setup_loopback_device(video_nr: u32, card_label: &str) -> Result<PathBuf>
 
     let nr_arg = format!("video_nr={}", video_nr);
     let label_arg = format!("card_label={}", card_label);
+    let buffers_arg = format!("max_buffers={}", max_buffers);
 
     let output = run_elevated(
         "modprobe",
@@ -71,7 +93,7 @@ pub fn setup_loopback_device(video_nr: u32, card_label: &str) -> Result<PathBuf>
             &nr_arg,
             &label_arg,
             "exclusive_caps=1",
-            "max_buffers=2",
+            &buffers_arg,
         ],
     )
     .context("Failed to modprobe v4l2loopback. Is v4l2loopback-dkms installed?")?;
@@ -131,7 +153,8 @@ pub fn set_as_default_camera() {
     }
 }
 
-/// Safely unload the v4l2loopback module and detach the virtual device
+/// Safely unload the v4l2loopback module and detach the virtual device.
+/// Never kills unrelated consumer applications (OBS, Discord, browsers) holding `/dev/video*`.
 pub fn detach_loopback_device(video_nr: u32) -> Result<()> {
     let dev_path = format!("/dev/video{}", video_nr);
     info!("Detaching virtual video device {}...", dev_path);
@@ -141,28 +164,29 @@ pub fn detach_loopback_device(video_nr: u32) -> Result<()> {
         return Ok(());
     }
 
-    // Clean up any remaining PhoneCam stream engines or desktop viewers
+    // Terminate only PhoneCam's own stream/preview helpers targeting this sink
     let _ = Command::new("pkill")
-        .args(["-f", "scrcpy.*--video-source=camera"])
+        .args(["-f", &format!("scrcpy.*--v4l2-sink={}", dev_path)])
         .output();
     let _ = Command::new("pkill")
-        .args(["-f", &format!("mpv.*{}", dev_path)])
+        .args(["-f", &format!("mpv.*PhoneCam Preview.*{}", dev_path)])
         .output();
     let _ = Command::new("pkill")
-        .args(["-f", &format!("ffplay.*{}", dev_path)])
+        .args(["-f", &format!("ffplay.*PhoneCam Preview.*{}", dev_path)])
         .output();
-    let _ = Command::new("fuser").args(["-k", &dev_path]).output();
 
-    // Check if any process is actively holding the device open
-    let lsof = Command::new("fuser").arg(&dev_path).output();
-    if let Ok(out) = lsof {
+    // Inspect (do NOT kill) any external consumer apps holding the device open
+    if let Ok(out) = Command::new("fuser").arg(&dev_path).output() {
         let pids = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !pids.is_empty() {
-            warn!("Active PIDs using {}: {}", dev_path, pids);
+            warn!(
+                "External consumer PIDs still holding {} ({}); skipping forceful kill",
+                dev_path, pids
+            );
         }
     }
 
-    // Try rmmod
+    // Try rmmod (succeeds cleanly when no consumer holds the device)
     let res = run_elevated("rmmod", &["v4l2loopback"]);
     match res {
         Ok(_) => {

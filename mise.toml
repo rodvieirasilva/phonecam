@@ -1,20 +1,37 @@
 # PhoneCam mise configuration (https://mise.jdx.dev)
 
+[tools]
+shellcheck = "0.12.0"
+actionlint = "1.7.12"
+"cargo:cargo-audit" = "0.23.0"
+
 [tasks.build]
 description = "Compile debug binary"
 run = "cargo build"
 
 [tasks."build:release"]
 description = "Compile optimized release binary"
-run = "cargo build --release"
+run = "cargo build --release --locked"
 
 [tasks."build:arm64"]
 description = "Cross-compile optimized ARM64 Linux binary"
-run = 'RUSTFLAGS="-C linker=rust-lld" cargo build --target aarch64-unknown-linux-musl --release --no-default-features'
+run = 'RUSTFLAGS="-C linker=rust-lld" cargo build --target aarch64-unknown-linux-musl --release --no-default-features --locked'
+
+[tasks."lint:sh"]
+description = "Check Bash scripts with bash -n and ShellCheck"
+run = 'for f in scripts/*.sh tests/*.sh; do bash -n "$f"; done && shellcheck -S warning scripts/*.sh tests/*.sh'
+
+[tasks."lint:ci"]
+description = "Lint GitHub Actions workflow files with actionlint"
+run = "actionlint"
+
+[tasks.audit]
+description = "Run RustSec dependency vulnerability audit"
+run = "cargo audit"
 
 [tasks.check]
-description = "Run formatting and strict clippy checks"
-run = "cargo fmt --check && cargo clippy --all-targets -- -D warnings"
+description = "Run formatting, strict clippy, shellcheck, actionlint, and secret scan"
+run = "cargo fmt --check && cargo clippy --all-targets -- -D warnings && mise run lint:sh && mise run lint:ci && mise run secrets"
 
 [tasks.fmt]
 description = "Format all Rust code"
@@ -37,7 +54,7 @@ description = "Run terminal TUI dashboard PTY & keypress E2E test"
 run = "./tests/test-tui-e2e.sh"
 
 [tasks."test:ui"]
-description = "Run GTK4 & Qt Quick UI click simulation and testID test suite"
+description = "Run native GTK4 / Libadwaita UI click simulation and testID test suite"
 run = "./tests/test-ui.sh"
 
 [tasks."test:browser"]

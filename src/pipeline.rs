@@ -1,11 +1,12 @@
 use anyhow::{Context, Result};
-use std::fs::File;
+use std::fs::{self, File};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tracing::{info, warn};
 
 use crate::config::AppConfig;
-use crate::v4l2::{detach_loopback_device, setup_loopback_device};
+use crate::v4l2::{detach_loopback_device, setup_loopback_device_with_buffers};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamState {
@@ -75,24 +76,58 @@ pub fn build_ffmpeg_invert_args(sink: &str) -> Vec<String> {
     ]
 }
 
+/// Spawn a low-latency desktop preview window for the given v4l2 sink path.
+pub fn spawn_preview_viewer(dev_path: &str) -> Option<Child> {
+    if which::which("mpv").is_ok() {
+        Command::new("mpv")
+            .args([
+                "--title=PhoneCam Preview",
+                "--profile=low-latency",
+                "--untimed",
+                &format!("av://v4l2:{dev_path}"),
+            ])
+            .spawn()
+            .ok()
+    } else if which::which("ffplay").is_ok() {
+        Command::new("ffplay")
+            .args([
+                "-window_title",
+                "PhoneCam Preview",
+                "-fflags",
+                "nobuffer",
+                "-f",
+                "v4l2",
+                dev_path,
+            ])
+            .spawn()
+            .ok()
+    } else {
+        warn!("Neither mpv nor ffplay is installed; preview window unavailable.");
+        None
+    }
+}
+
 pub struct StreamManager {
     config: AppConfig,
     active_child: Option<Child>,
     ffmpeg_child: Option<Child>,
     standby_child: Option<Child>,
+    preview_child: Option<Child>,
     state: StreamState,
-    log_file_path: String,
+    log_file_path: PathBuf,
 }
 
 impl StreamManager {
     pub fn new(config: AppConfig) -> Self {
+        let log_file_path = config.resolved_log_file();
         Self {
             config,
             active_child: None,
             ffmpeg_child: None,
             standby_child: None,
+            preview_child: None,
             state: StreamState::Stopped,
-            log_file_path: "/tmp/phonecam.log".to_string(),
+            log_file_path,
         }
     }
 
@@ -100,9 +135,17 @@ impl StreamManager {
         &self.config
     }
 
+    pub fn log_file_path(&self) -> &PathBuf {
+        &self.log_file_path
+    }
+
     /// Update configuration and restart stream if it is currently active
     pub fn update_config<F: FnOnce(&mut AppConfig)>(&mut self, f: F) -> Result<()> {
-        f(&mut self.config);
+        let mut candidate = self.config.clone();
+        f(&mut candidate);
+        candidate.validate()?;
+        self.config = candidate;
+        self.log_file_path = self.config.resolved_log_file();
         if self.is_running() {
             let new_cfg = self.config.clone();
             self.start(new_cfg)?;
@@ -110,7 +153,6 @@ impl StreamManager {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub fn state(&self) -> &StreamState {
         &self.state
     }
@@ -138,9 +180,14 @@ impl StreamManager {
         }
     }
 
-    /// Stop active stream processes (scrcpy / ffmpeg) without detaching the virtual device node
+    /// Stop active stream processes (scrcpy / ffmpeg / preview) without detaching the virtual device node
     pub fn stop_stream_processes(&mut self) {
         self.exit_standby();
+
+        if let Some(mut child) = self.preview_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
 
         if let Some(mut child) = self.active_child.take() {
             let _ = child.kill();
@@ -152,25 +199,39 @@ impl StreamManager {
             let _ = child.wait();
         }
 
+        let dev_path = self.config.video_device_path();
         let _ = Command::new("pkill")
-            .args(["-f", "scrcpy.*--video-source=camera"])
+            .args(["-f", &format!("scrcpy.*--v4l2-sink={}", dev_path)])
             .output();
     }
 
     /// Start or restart streaming with updated configuration
     pub fn start(&mut self, config: AppConfig) -> Result<()> {
+        config.validate()?;
         self.stop_stream_processes();
 
+        self.log_file_path = config.resolved_log_file();
         self.config = config;
         self.state = StreamState::Starting;
 
         // Ensure v4l2loopback is loaded and device node is ready
-        let dev_path = setup_loopback_device(self.config.video_nr, &self.config.card_label)
-            .context("Failed setting up v4l2 virtual device")?;
+        let dev_path = setup_loopback_device_with_buffers(
+            self.config.video_nr,
+            &self.config.card_label,
+            self.config.v4l2_max_buffers,
+        )
+        .context("Failed setting up v4l2 virtual device")?;
 
         let dev_str = dev_path.to_string_lossy().to_string();
 
-        let log_file = File::create(&self.log_file_path).context("Failed to create log file")?;
+        if let Some(parent) = self.log_file_path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed creating log directory {}", parent.display()))?;
+        }
+
+        let log_file = File::create(&self.log_file_path).with_context(|| {
+            format!("Failed to create log file {}", self.log_file_path.display())
+        })?;
         let log_err = log_file
             .try_clone()
             .context("Failed cloning log file handle")?;
@@ -225,7 +286,7 @@ impl StreamManager {
             self.active_child = Some(child);
         }
 
-        std::thread::sleep(Duration::from_millis(800));
+        std::thread::sleep(Duration::from_millis(self.config.startup_wait_ms));
 
         if !self.is_running() {
             let log_content = std::fs::read_to_string(&self.log_file_path).unwrap_or_default();
@@ -235,6 +296,9 @@ impl StreamManager {
         }
 
         self.state = StreamState::Running;
+        if self.config.preview {
+            self.preview_child = spawn_preview_viewer(&dev_str);
+        }
         info!("Camera stream is running cleanly on {}", dev_str);
         Ok(())
     }
@@ -350,11 +414,7 @@ impl StreamManager {
     pub fn get_recent_logs(&self, max_lines: usize) -> Vec<String> {
         if let Ok(content) = std::fs::read_to_string(&self.log_file_path) {
             let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
-            let start = if lines.len() > max_lines {
-                lines.len() - max_lines
-            } else {
-                0
-            };
+            let start = lines.len().saturating_sub(max_lines);
             lines[start..].to_vec()
         } else {
             Vec::new()

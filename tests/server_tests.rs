@@ -192,6 +192,201 @@ async fn test_enable_tcpip_endpoint() {
 }
 
 #[tokio::test]
+async fn test_healthz_and_version_endpoints() {
+    let (app, _) = setup_test_app();
+
+    let health_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_res.status(), StatusCode::OK);
+
+    let ver_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/version")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ver_res.status(), StatusCode::OK);
+    let body = ver_res.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+    assert!(json.get("git_sha").is_some());
+    assert!(json.get("build_timestamp").is_some());
+}
+
+#[tokio::test]
+async fn test_cors_strict_by_default_and_configurable() {
+    use phonecam::server::create_router_with_options;
+
+    // 1. Default strict mode: no Access-Control-Allow-Origin header emitted
+    let (default_app, _) = setup_test_app();
+    let req = Request::builder()
+        .uri("/healthz")
+        .method("GET")
+        .header("Origin", "https://evil.example.com")
+        .body(Body::empty())
+        .unwrap();
+    let res = default_app.oneshot(req).await.unwrap();
+    assert!(res.headers().get("access-control-allow-origin").is_none());
+
+    // 2. Explicit allowed origin: allows configured origin only
+    let cfg = AppConfig::default();
+    let state = Arc::new(AppState {
+        stream_mgr: Mutex::new(StreamManager::new(cfg)),
+    });
+    let allowed = vec!["http://localhost:3000".to_string()];
+    let app = create_router_with_options(state, &allowed, None);
+
+    let req_ok = Request::builder()
+        .uri("/healthz")
+        .method("GET")
+        .header("Origin", "http://localhost:3000")
+        .body(Body::empty())
+        .unwrap();
+    let res_ok = app.clone().oneshot(req_ok).await.unwrap();
+    assert_eq!(
+        res_ok
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://localhost:3000")
+    );
+
+    let req_blocked = Request::builder()
+        .uri("/healthz")
+        .method("GET")
+        .header("Origin", "https://evil.example.com")
+        .body(Body::empty())
+        .unwrap();
+    let res_blocked = app.oneshot(req_blocked).await.unwrap();
+    assert!(
+        res_blocked
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn test_api_bearer_token_authentication() {
+    use phonecam::server::create_router_with_options;
+
+    let cfg = AppConfig::default();
+    let state = Arc::new(AppState {
+        stream_mgr: Mutex::new(StreamManager::new(cfg)),
+    });
+    let app = create_router_with_options(state, &[], Some("secret-token-123".to_string()));
+
+    // Missing token -> 401
+    let res_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/logs")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Valid token -> 200
+    let res_auth = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/logs")
+                .method("GET")
+                .header("Authorization", "Bearer secret-token-123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_auth.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_input_validation_rejects_malicious_payloads() {
+    let (app, _) = setup_test_app();
+
+    // Invalid facing
+    let res_facing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/set-facing")
+                .method("POST")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"facing":"--evil"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_facing.status(), StatusCode::BAD_REQUEST);
+
+    // Invalid rotation
+    let res_rot = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/set-rotation")
+                .method("POST")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"rotation":45}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_rot.status(), StatusCode::BAD_REQUEST);
+
+    // Invalid card_label injection attempt on /api/start
+    let bad_cfg = AppConfig {
+        card_label: "Cam; rm -rf /".to_string(),
+        ..Default::default()
+    };
+    let res_start = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/start")
+                .method("POST")
+                .header("Content-Type", "application/json")
+                .body(Body::from(serde_json::to_string(&bad_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_start.status(), StatusCode::BAD_REQUEST);
+
+    // Invalid Wi-Fi address injection attempt
+    let res_wifi = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/connect-wifi")
+                .method("POST")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"address":"-s 127.0.0.1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_wifi.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn test_disconnect_wifi_endpoint() {
     let (app, _) = setup_test_app();
 

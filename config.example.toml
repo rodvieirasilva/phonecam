@@ -1,6 +1,7 @@
 # ==============================================================================
 # PhoneCam Configuration Template
-# Path: ~/.config/phonecam/config.toml
+# Path: ${XDG_CONFIG_HOME:-~/.config}/phonecam/config.toml
+# Precedence: CLI flags > Environment variables > config.toml > Defaults
 # ==============================================================================
 
 # Default IP address and port for ADB over Wi-Fi
@@ -49,6 +50,36 @@ auto_start = false
 
 # Serial number of the last connected device
 # last_device_serial = ""
+
+# Virtual webcam device settings (overridable via PHONECAM_VIDEO_NR, PHONECAM_CARD_LABEL, PHONECAM_V4L2_MAX_BUFFERS)
+video_nr = 10
+card_label = "PhoneCam Virtual Camera"
+v4l2_max_buffers = 2
+
+# Internal HTTP REST IPC server settings (overridable via PHONECAM_BIND_HOST, PHONECAM_PORT, PHONECAM_CORS_ORIGINS)
+bind_host = "127.0.0.1"
+port = 41789
+# Explicit CORS allowed origins (empty = cross-origin requests blocked by default; set ["*"] to allow all)
+cors_allowed_origins = []
+
+# ADB Wi-Fi TCP/IP default port (overridable via PHONECAM_ADB_TCPIP_PORT)
+adb_tcpip_port = 5555
+
+# Timings & intervals in milliseconds (overridable via PHONECAM_*_MS)
+health_interval_ms = 1000
+poll_interval_ms = 1500
+http_timeout_ms = 1500
+startup_wait_ms = 800
+wifi_settle_ms = 600
+
+# Logging & diagnostics (overridable via LOG_LEVEL / --log-level, PHONECAM_LOG_FILE, PHONECAM_MAX_LOG_LINES)
+log_level = "info"
+max_log_lines = 60
+# log_file = "~/.local/state/phonecam/phonecam.log"
+
+# UI theming & documentation links (overridable via PHONECAM_DEFAULT_ACCENT, PHONECAM_DOCS_URL)
+default_accent = "#7aa2f7"
+docs_url = "https://github.com/rom1v/scrcpy/blob/master/doc/connection.md"
 
 # Allow reading sudo password from ~/.credentials if present (default: false)
 # When false, PhoneCam uses passwordless sudo or native Omarchy desktop login window (polkit/pkexec)

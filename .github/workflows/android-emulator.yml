@@ -13,7 +13,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Enable KVM acceleration
         run: |
@@ -22,14 +22,18 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y scrcpy libv4l-dev ffmpeg
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Retries=3
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            scrcpy libv4l-dev ffmpeg pkg-config libgtk-4-dev libadwaita-1-dev xvfb
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -46,5 +50,5 @@ jobs:
           script: |
             adb wait-for-device
             adb shell getprop ro.product.model
-            cargo test --all-targets
+            xvfb-run -a cargo test --all-targets
             ./tests/test-android-emulator.sh

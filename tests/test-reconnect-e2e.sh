@@ -225,7 +225,7 @@ if [ "$HAVE_OCR" = true ] && [ -n "$MAGICK" ]; then
     ocr_init=""
     for _ in {1..12}; do
         cp -f "$READER_FRAME" "$TMP_DIR/snap.png" 2>/dev/null || true
-        ocr_init=$((tesseract "$TMP_DIR/snap.png" stdout --psm 7 -l eng 2>/dev/null || true) | tr -d '[:space:]')
+        ocr_init=$( (tesseract "$TMP_DIR/snap.png" stdout --psm 7 -l eng 2>/dev/null || true) | tr -d '[:space:]' )
         if [[ "$ocr_init" == *"$TOKEN_INIT"* ]]; then
             break
         fi
@@ -266,10 +266,10 @@ for cycle in $(seq 1 "$CYCLES"); do
     # Wait for PhoneCam background health loop to detect reconnection and resume stream
     ocr_rec=""
     if [ "$HAVE_OCR" = true ] && [ -n "$MAGICK" ]; then
-        for attempt in {1..20}; do
+        for _ in {1..20}; do
             sleep 0.4
             cp -f "$READER_FRAME" "$TMP_DIR/snap.png" 2>/dev/null || true
-            ocr_rec=$((tesseract "$TMP_DIR/snap.png" stdout --psm 7 -l eng 2>/dev/null || true) | tr -d '[:space:]')
+            ocr_rec=$( (tesseract "$TMP_DIR/snap.png" stdout --psm 7 -l eng 2>/dev/null || true) | tr -d '[:space:]' )
             if [[ "$ocr_rec" == *"$CYCLE_TOKEN"* ]]; then
                 break
             fi

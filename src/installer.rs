@@ -1,15 +1,43 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::util::{create_secure_temp_dir, is_valid_unix_username, write_file_atomic};
 
 pub const DESKTOP_TEMPLATE: &str = include_str!("../pkgbuild/phonecam.desktop");
 pub const ICON_SVG: &str = include_str!("../assets/phonecam.svg");
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/phonecam.png");
 pub const CONFIG_TEMPLATE: &str = include_str!("../config.example.toml");
-pub const MAIN_QML: &str = include_str!("ui/Main.qml");
 
 pub struct Installer;
+
+fn shell_single_quote(input: &str) -> String {
+    format!("'{}'", input.replace('\'', "'\\''"))
+}
+
+fn resolve_target_username() -> Result<String> {
+    let raw = std::env::var("SUDO_USER")
+        .ok()
+        .filter(|u| !u.is_empty() && u != "root")
+        .or_else(|| std::env::var("USER").ok().filter(|u| !u.is_empty()))
+        .or_else(|| {
+            Command::new("id")
+                .arg("-un")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("Could not determine current username for system install")
+        })?;
+
+    if !is_valid_unix_username(&raw) {
+        bail!("Refusing system install for invalid username '{}'", raw);
+    }
+    Ok(raw)
+}
 
 impl Installer {
     /// Validates all embedded asset templates to prevent shipping corrupted files.
@@ -17,22 +45,16 @@ impl Installer {
         if !DESKTOP_TEMPLATE.contains("[Desktop Entry]")
             || !DESKTOP_TEMPLATE.contains("Name=PhoneCam")
         {
-            anyhow::bail!("Desktop template missing [Desktop Entry] or Name=PhoneCam");
+            bail!("Desktop template missing [Desktop Entry] or Name=PhoneCam");
         }
         if !ICON_SVG.contains("<svg") || !ICON_SVG.contains("</svg>") {
-            anyhow::bail!("Icon SVG appears incomplete or corrupted");
+            bail!("Icon SVG appears incomplete or corrupted");
         }
         if ICON_PNG.len() < 8 || &ICON_PNG[1..4] != b"PNG" {
-            anyhow::bail!("Icon PNG is missing PNG magic header");
+            bail!("Icon PNG is missing PNG magic header");
         }
         if !CONFIG_TEMPLATE.contains("facing =") || !CONFIG_TEMPLATE.contains("resolution =") {
-            anyhow::bail!("Config template missing default configuration fields");
-        }
-        if !MAIN_QML.contains("Item")
-            && !MAIN_QML.contains("Window")
-            && !MAIN_QML.contains("ApplicationWindow")
-        {
-            anyhow::bail!("Main.qml template appears incomplete");
+            bail!("Config template missing default configuration fields");
         }
         Ok(())
     }
@@ -68,9 +90,44 @@ impl Installer {
 
     /// Executes complete local and optional system installation.
     pub fn install(manage_system: bool) -> Result<()> {
+        Self::install_with_options(manage_system, false)
+    }
+
+    /// Executes installation with optional `--dry-run`.
+    pub fn install_with_options(manage_system: bool, dry_run: bool) -> Result<()> {
         let home = Self::home_dir();
         let bin_path = Self::resolve_bin_path();
         let manage = manage_system && !Self::is_test_or_ci();
+
+        if dry_run {
+            Self::validate_templates()?;
+            println!("[dry-run] Would install PhoneCam:");
+            println!(
+                "  binary:   {} -> {}",
+                bin_path.display(),
+                home.join(".local/bin/phonecam").display()
+            );
+            println!(
+                "  config:   {}",
+                home.join(".config/phonecam/config.toml").display()
+            );
+            println!(
+                "  icons:    {}",
+                home.join(".local/share/icons/hicolor/").display()
+            );
+            println!(
+                "  desktop:  {}",
+                home.join(".local/share/applications/phonecam.desktop")
+                    .display()
+            );
+            if manage {
+                println!(
+                    "  system:   /usr/local/bin/phonecam, /usr/share/applications/phonecam.desktop, /etc/modules-load.d/v4l2loopback.conf, /etc/modprobe.d/v4l2loopback.conf, /etc/udev/rules.d/99-v4l2loopback.rules, /etc/sudoers.d/phonecam-v4l2loopback (validated via visudo -cf)"
+                );
+            }
+            return Ok(());
+        }
+
         Self::install_to(&home, &bin_path, manage)?;
 
         println!("\n✅ PhoneCam successfully installed!");
@@ -103,44 +160,38 @@ impl Installer {
             tracing::info!("Installed user binary: {}", user_bin.display());
         }
 
-        // 2. Install shared resources
-        let user_share_ui = home.join(".local/share/phonecam/ui");
-        fs::create_dir_all(&user_share_ui)
-            .with_context(|| format!("Failed to create {}", user_share_ui.display()))?;
-        fs::write(user_share_ui.join("Main.qml"), MAIN_QML)?;
-
-        // 3. Install configuration template
+        // 2. Install configuration template (atomic writes)
         let config_dir = home.join(".config/phonecam");
         fs::create_dir_all(&config_dir)
             .with_context(|| format!("Failed to create {}", config_dir.display()))?;
         let example_config = config_dir.join("config.example.toml");
-        fs::write(&example_config, CONFIG_TEMPLATE)?;
+        write_file_atomic(&example_config, CONFIG_TEMPLATE.as_bytes())?;
         let user_config = config_dir.join("config.toml");
         if !user_config.exists() {
-            fs::write(&user_config, CONFIG_TEMPLATE)?;
+            write_file_atomic(&user_config, CONFIG_TEMPLATE.as_bytes())?;
         }
 
-        // 4. Install user icons
+        // 3. Install user icons
         let icons_svg_dir = home.join(".local/share/icons/hicolor/scalable/apps");
         let icons_png_dir = home.join(".local/share/icons/hicolor/512x512/apps");
         fs::create_dir_all(&icons_svg_dir)?;
         fs::create_dir_all(&icons_png_dir)?;
         let user_svg = icons_svg_dir.join("phonecam.svg");
         let user_png = icons_png_dir.join("phonecam.png");
-        fs::write(&user_svg, ICON_SVG)?;
-        fs::write(&user_png, ICON_PNG)?;
+        write_file_atomic(&user_svg, ICON_SVG.as_bytes())?;
+        write_file_atomic(&user_png, ICON_PNG)?;
 
-        // 5. Install user desktop entry (fallback or default)
+        // 4. Install user desktop entry (fallback or default)
         let apps_dir = home.join(".local/share/applications");
         fs::create_dir_all(&apps_dir)?;
         let user_desktop = apps_dir.join("phonecam.desktop");
-        fs::write(&user_desktop, DESKTOP_TEMPLATE)?;
+        write_file_atomic(&user_desktop, DESKTOP_TEMPLATE.as_bytes())?;
 
         let _ = Command::new("update-desktop-database")
             .arg(&apps_dir)
             .status();
 
-        // 6. Grant desktop camera portal permissions to camera preview apps & browsers
+        // 5. Grant desktop camera portal permissions to camera preview apps & browsers
         for app_id in [
             "org.gnome.Snapshot",
             "snapshot",
@@ -152,6 +203,7 @@ impl Installer {
             if let Ok(sudo_user) = std::env::var("SUDO_USER")
                 && !sudo_user.is_empty()
                 && sudo_user != "root"
+                && is_valid_unix_username(&sudo_user)
             {
                 bus_cmd.arg(format!("--machine={}@.host", sudo_user));
             }
@@ -174,22 +226,16 @@ impl Installer {
                 .status();
         }
 
-        // 7. Clean up manual Omarchy menu overrides if present to ensure single clean entry
-        Self::clean_omarchy_menu(home);
-
-        // If invoked via `sudo phonecam install`, restore user ownership of files in home
+        // 6. If invoked via `sudo phonecam install`, restore user ownership of files in home
         if let Ok(sudo_user) = std::env::var("SUDO_USER")
             && !sudo_user.is_empty()
             && sudo_user != "root"
+            && is_valid_unix_username(&sudo_user)
         {
             let user_group = format!("{}:{}", sudo_user, sudo_user);
             let _ = Command::new("chown")
                 .args(["-R", &user_group])
                 .arg(home.join(".config/phonecam"))
-                .status();
-            let _ = Command::new("chown")
-                .args(["-R", &user_group])
-                .arg(home.join(".local/share/phonecam"))
                 .status();
             let _ = Command::new("chown")
                 .arg(&user_group)
@@ -209,84 +255,99 @@ impl Installer {
                 .status();
         }
 
-        // 8. System-level setup when requested and running with privileges
+        // 7. System-level setup in a secure 0700 temporary directory with visudo validation
         if manage_system {
             tracing::info!(
                 "Configuring system-level files and permissions (single elevation batch)..."
             );
 
-            let tmp_dir = std::env::temp_dir();
-            let tmp_desktop = tmp_dir.join("phonecam_desktop_install.desktop");
-            let tmp_svg = tmp_dir.join("phonecam_icon.svg");
-            let tmp_png = tmp_dir.join("phonecam_icon.png");
-            let _ = fs::write(&tmp_desktop, DESKTOP_TEMPLATE);
-            let _ = fs::write(&tmp_svg, ICON_SVG);
-            let _ = fs::write(&tmp_png, ICON_PNG);
+            let current_user = resolve_target_username()?;
+            let tmp_dir = create_secure_temp_dir("phonecam_sysinstall")?;
+            let result = (|| -> Result<()> {
+                let tmp_desktop = tmp_dir.join("phonecam.desktop");
+                let tmp_svg = tmp_dir.join("phonecam.svg");
+                let tmp_png = tmp_dir.join("phonecam.png");
+                let tmp_sudoers = tmp_dir.join("phonecam-v4l2loopback.sudoers");
+                let script_path = tmp_dir.join("sysinstall.sh");
 
-            let current_user = std::env::var("SUDO_USER")
-                .or_else(|_| std::env::var("USER"))
-                .unwrap_or_else(|_| "user".into());
-            let script_path = tmp_dir.join("phonecam_sysinstall.sh");
-            let sys_script = format!(
-                r#"#!/usr/bin/env bash
-set -eu
-if [ -f "{bin_path}" ]; then
-    install -Dm755 "{bin_path}" /usr/local/bin/phonecam
+                fs::write(&tmp_desktop, DESKTOP_TEMPLATE)?;
+                fs::write(&tmp_svg, ICON_SVG)?;
+                fs::write(&tmp_png, ICON_PNG)?;
+
+                let sudoers_content = format!(
+                    "{user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe v4l2loopback\n\
+                     {user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe v4l2loopback *\n\
+                     {user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe -r v4l2loopback\n\
+                     {user} ALL=(ALL) NOPASSWD: /usr/bin/rmmod v4l2loopback\n\
+                     {user} ALL=(ALL) NOPASSWD: /usr/bin/chmod 666 /dev/video*\n",
+                    user = current_user
+                );
+                fs::write(&tmp_sudoers, sudoers_content)?;
+
+                let sys_script = format!(
+                    r#"#!/usr/bin/env bash
+set -euo pipefail
+BIN_PATH={bin_path}
+TMP_DESKTOP={tmp_desktop}
+TMP_SVG={tmp_svg}
+TMP_PNG={tmp_png}
+TMP_SUDOERS={tmp_sudoers}
+TARGET_USER={target_user}
+
+if [ -f "$BIN_PATH" ]; then
+    install -Dm755 "$BIN_PATH" /usr/local/bin/phonecam
 fi
-if [ -f "{tmp_desktop}" ]; then
-    install -Dm644 "{tmp_desktop}" /usr/share/applications/phonecam.desktop
+if [ -f "$TMP_DESKTOP" ]; then
+    install -Dm644 "$TMP_DESKTOP" /usr/share/applications/phonecam.desktop
 fi
-if [ -f "{tmp_svg}" ]; then
-    install -Dm644 "{tmp_svg}" /usr/share/icons/hicolor/scalable/apps/phonecam.svg
+if [ -f "$TMP_SVG" ]; then
+    install -Dm644 "$TMP_SVG" /usr/share/icons/hicolor/scalable/apps/phonecam.svg
 fi
-if [ -f "{tmp_png}" ]; then
-    install -Dm644 "{tmp_png}" /usr/share/icons/hicolor/512x512/apps/phonecam.png
+if [ -f "$TMP_PNG" ]; then
+    install -Dm644 "$TMP_PNG" /usr/share/icons/hicolor/512x512/apps/phonecam.png
 fi
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
 mkdir -p /etc/modules-load.d /etc/modprobe.d /etc/udev/rules.d /etc/sudoers.d
-echo "v4l2loopback" > /etc/modules-load.d/v4l2loopback.conf
-echo 'options v4l2loopback devices=1 video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2' > /etc/modprobe.d/v4l2loopback.conf
+printf '%s\n' 'v4l2loopback' > /etc/modules-load.d/v4l2loopback.conf
+printf '%s\n' 'options v4l2loopback devices=1 video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2' > /etc/modprobe.d/v4l2loopback.conf
 cat << 'EOF' > /etc/udev/rules.d/99-v4l2loopback.rules
 KERNEL=="video*", SUBSYSTEM=="video4linux", ATTR{{name}}=="PhoneCam*", MODE="0666", GROUP="video"
 KERNEL=="video10", MODE="0666", GROUP="video"
 EOF
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger 2>/dev/null || true
-usermod -aG video "{current_user}" 2>/dev/null || true
+usermod -aG video "$TARGET_USER" 2>/dev/null || true
 
-cat << 'EOF' > /etc/sudoers.d/phonecam-v4l2loopback
-{current_user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe v4l2loopback
-{current_user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe v4l2loopback *
-{current_user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe -r v4l2loopback
-{current_user} ALL=(ALL) NOPASSWD: /usr/bin/rmmod v4l2loopback
-{current_user} ALL=(ALL) NOPASSWD: /usr/bin/chmod 666 /dev/video*
-EOF
-chmod 0440 /etc/sudoers.d/phonecam-v4l2loopback
+if command -v visudo >/dev/null 2>&1; then
+    visudo -cf "$TMP_SUDOERS"
+fi
+install -Dm440 "$TMP_SUDOERS" /etc/sudoers.d/phonecam-v4l2loopback
 "#,
-                bin_path = bin_path.display(),
-                tmp_desktop = tmp_desktop.display(),
-                tmp_svg = tmp_svg.display(),
-                tmp_png = tmp_png.display(),
-                current_user = current_user
-            );
+                    bin_path = shell_single_quote(&bin_path.to_string_lossy()),
+                    tmp_desktop = shell_single_quote(&tmp_desktop.to_string_lossy()),
+                    tmp_svg = shell_single_quote(&tmp_svg.to_string_lossy()),
+                    tmp_png = shell_single_quote(&tmp_png.to_string_lossy()),
+                    tmp_sudoers = shell_single_quote(&tmp_sudoers.to_string_lossy()),
+                    target_user = shell_single_quote(&current_user),
+                );
 
-            if fs::write(&script_path, sys_script).is_ok() {
+                fs::write(&script_path, sys_script)?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755));
+                    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700))?;
                 }
                 if crate::util::run_elevated("bash", &[&script_path.to_string_lossy()]).is_ok() {
                     // Remove user desktop entry to prevent duplicate entries in app launchers
                     let _ = fs::remove_file(&user_desktop);
                 }
-                let _ = fs::remove_file(&script_path);
-            }
-            let _ = fs::remove_file(&tmp_desktop);
-            let _ = fs::remove_file(&tmp_svg);
-            let _ = fs::remove_file(&tmp_png);
+                Ok(())
+            })();
+
+            let _ = fs::remove_dir_all(&tmp_dir);
+            result?;
         }
 
         Ok(())
@@ -294,8 +355,35 @@ chmod 0440 /etc/sudoers.d/phonecam-v4l2loopback
 
     /// Uninstalls PhoneCam from local user and optional system directories.
     pub fn uninstall(manage_system: bool) -> Result<()> {
+        Self::uninstall_with_options(manage_system, false)
+    }
+
+    /// Uninstalls PhoneCam with optional `--dry-run`.
+    pub fn uninstall_with_options(manage_system: bool, dry_run: bool) -> Result<()> {
         let home = Self::home_dir();
         let manage = manage_system && !Self::is_test_or_ci();
+
+        if dry_run {
+            println!("[dry-run] Would uninstall PhoneCam:");
+            println!("  binary:   {}", home.join(".local/bin/phonecam").display());
+            println!(
+                "  share:    {}",
+                home.join(".local/share/phonecam").display()
+            );
+            println!(
+                "  desktop:  {}",
+                home.join(".local/share/applications/phonecam.desktop")
+                    .display()
+            );
+            println!("  icons:    phonecam.svg, phonecam.png in ~/.local/share/icons/hicolor/");
+            if manage {
+                println!(
+                    "  system:   /usr/local/bin/phonecam, /usr/share/applications/phonecam.desktop, /etc/sudoers.d/phonecam-v4l2loopback"
+                );
+            }
+            return Ok(());
+        }
+
         Self::uninstall_from(&home, manage)?;
         println!("\n🗑️ PhoneCam successfully uninstalled!\n");
         Ok(())
@@ -311,7 +399,7 @@ chmod 0440 /etc/sudoers.d/phonecam-v4l2loopback
             let _ = fs::remove_file(&user_bin);
         }
 
-        // 2. Remove user share
+        // 2. Remove legacy user share directory if present
         let user_share = home.join(".local/share/phonecam");
         if user_share.exists() {
             let _ = fs::remove_dir_all(&user_share);
@@ -336,11 +424,12 @@ chmod 0440 /etc/sudoers.d/phonecam-v4l2loopback
             let _ = fs::remove_file(&user_png);
         }
 
-        // 5. System removals if manage_system is enabled
+        // 5. System removals using a secure 0700 temporary directory
         if manage_system {
-            let tmp_dir = std::env::temp_dir();
-            let script_path = tmp_dir.join("phonecam_sysuninstall.sh");
+            let tmp_dir = create_secure_temp_dir("phonecam_sysuninstall")?;
+            let script_path = tmp_dir.join("sysuninstall.sh");
             let sys_script = r#"#!/usr/bin/env bash
+set -euo pipefail
 rm -f /usr/local/bin/phonecam /usr/bin/phonecam
 rm -rf /usr/local/share/phonecam /usr/share/phonecam
 rm -f /usr/share/applications/phonecam.desktop
@@ -354,50 +443,13 @@ gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755));
+                    let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700));
                 }
                 let _ = crate::util::run_elevated("bash", &[&script_path.to_string_lossy()]);
-                let _ = fs::remove_file(&script_path);
             }
+            let _ = fs::remove_dir_all(&tmp_dir);
         }
 
         Ok(())
-    }
-
-    /// Cleans duplicate menu entries in omarchy-menu.jsonc if present.
-    fn clean_omarchy_menu(home: &Path) {
-        let menu_ext = home.join(".config/omarchy/extensions/omarchy-menu.jsonc");
-        if !menu_ext.exists() {
-            return;
-        }
-
-        if let Ok(content) = fs::read_to_string(&menu_ext) {
-            let mut new_lines = Vec::new();
-            let mut skipping = false;
-            let mut brace_depth: i32 = 0;
-
-            for line in content.lines() {
-                if line.contains("\"phonecam\":") {
-                    skipping = true;
-                    brace_depth =
-                        line.matches('{').count() as i32 - line.matches('}').count() as i32;
-                    if brace_depth <= 0 {
-                        skipping = false;
-                    }
-                    continue;
-                }
-                if skipping {
-                    brace_depth +=
-                        line.matches('{').count() as i32 - line.matches('}').count() as i32;
-                    if brace_depth <= 0 {
-                        skipping = false;
-                    }
-                    continue;
-                }
-                new_lines.push(line);
-            }
-            let updated = new_lines.join("\n");
-            let _ = fs::write(&menu_ext, updated);
-        }
     }
 }

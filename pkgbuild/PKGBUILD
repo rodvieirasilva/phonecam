@@ -4,7 +4,7 @@ pkgver=0.2.2
 pkgrel=1
 pkgdesc="High-performance smartphone webcam virtual device manager for Omarchy Linux"
 arch=('x86_64')
-url="https://github.com/omacom/phonecam"
+url="https://github.com/rodvieirasilva/phonecam"
 license=('MIT')
 depends=(
     'scrcpy'
@@ -29,8 +29,7 @@ package() {
     # Binary
     install -Dm755 "target/release/phonecam" "$pkgdir/usr/bin/phonecam"
 
-    # UI assets & configuration template
-    install -Dm644 "src/ui/Main.qml" "$pkgdir/usr/share/phonecam/ui/Main.qml"
+    # Configuration template
     install -Dm644 "config.example.toml" "$pkgdir/usr/share/phonecam/config.example.toml"
 
     # Desktop entry

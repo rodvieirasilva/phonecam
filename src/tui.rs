@@ -11,7 +11,10 @@ use std::time::Duration;
 
 use crate::adb::{DeviceStatus, detect_device};
 use crate::config::AppConfig;
-use crate::pipeline::StreamManager;
+use crate::pipeline::{StreamManager, StreamState};
+
+const MIN_TUI_COLS: u16 = 68;
+const MIN_TUI_ROWS: u16 = 16;
 
 struct RawModeGuard;
 
@@ -95,27 +98,35 @@ pub fn run_tui(config: AppConfig) -> Result<()> {
     }
 
     // 3. Render clean interactive dashboard
-    render_dashboard(&device, &config);
+    let mut last_state = mgr.state().clone();
+    render_dashboard_with_state(&device, &config, &last_state);
 
-    // 4. Raw terminal listener for ANY key press
+    // 4. Raw terminal listener for ANY key press + resize + reconnect updates
     terminal::enable_raw_mode().context("Failed to enable raw terminal mode")?;
     let _terminal_guard = RawModeGuard;
 
+    let poll_ms = config.health_interval_ms.clamp(200, 2000);
     let any_key_pressed = loop {
-        if event::poll(Duration::from_millis(500))?
-            && let Event::Key(_) = event::read()?
-        {
-            break true;
+        if event::poll(Duration::from_millis(poll_ms))? {
+            match event::read()? {
+                Event::Key(_) => break true,
+                Event::Resize(_, _) => {
+                    render_dashboard_with_state(&device, &config, mgr.state());
+                }
+                _ => {}
+            }
         }
 
         // Health check & fault-tolerant recovery on cable disconnect or Wi-Fi drop
         let _ = mgr.check_and_recover();
+        if *mgr.state() != last_state {
+            last_state = mgr.state().clone();
+            render_dashboard_with_state(&device, &config, &last_state);
+        }
     };
 
     // Restore terminal
-    let _ = terminal::disable_raw_mode();
-    let mut out = stdout();
-    let _ = execute!(out, cursor::Show, ResetColor);
+    drop(_terminal_guard);
     println!();
 
     if any_key_pressed {
@@ -148,28 +159,42 @@ fn truncate_or_pad(s: &str, max_len: usize) -> String {
 
 fn box_line(content: &str, width: usize) -> String {
     let char_len = content.chars().count();
-    let pad = width.saturating_sub(char_len);
-    format!("║  {}{:pad$}║", content, "")
+    let trimmed = if char_len > width {
+        content.chars().take(width).collect::<String>()
+    } else {
+        content.to_string()
+    };
+    let pad = width.saturating_sub(trimmed.chars().count());
+    format!("║  {}{:pad$}║", trimmed, "")
 }
 
-/// Format the dashboard into an array of lines, guaranteed to be exactly the same width
+/// Format the dashboard into an array of lines, guaranteed to be exactly the same width (68 chars).
 pub fn format_dashboard(dev: &crate::adb::DeviceInfo, cfg: &AppConfig) -> Vec<String> {
+    format_dashboard_with_state(dev, cfg, &StreamState::Running)
+}
+
+/// Format the dashboard reflecting the active `StreamState` (Running, Standby, Error).
+pub fn format_dashboard_with_state(
+    dev: &crate::adb::DeviceInfo,
+    cfg: &AppConfig,
+    state: &StreamState,
+) -> Vec<String> {
     const CONTENT_WIDTH: usize = 64;
     let border_top = format!("╔{}╗", "═".repeat(CONTENT_WIDTH + 2));
     let border_mid = format!("╠{}╣", "═".repeat(CONTENT_WIDTH + 2));
     let border_bot = format!("╚{}╝", "═".repeat(CONTENT_WIDTH + 2));
 
     let version = env!("CARGO_PKG_VERSION");
-    let title = format!("PHONECAM VIRTUAL WEBCAM v{version}");
-    let title_pad = CONTENT_WIDTH.saturating_sub(title.len()) / 2;
-    let centered_title = format!(
-        "{:left_pad$}{}{:right_pad$}",
-        "",
-        title,
-        "",
-        left_pad = title_pad,
-        right_pad = CONTENT_WIDTH - title_pad - title.len()
-    );
+    let raw_title = format!("PHONECAM VIRTUAL WEBCAM v{version}");
+    let title = if raw_title.chars().count() > CONTENT_WIDTH {
+        raw_title.chars().take(CONTENT_WIDTH).collect::<String>()
+    } else {
+        raw_title
+    };
+    let title_chars = title.chars().count();
+    let left_pad = CONTENT_WIDTH.saturating_sub(title_chars) / 2;
+    let right_pad = CONTENT_WIDTH.saturating_sub(left_pad + title_chars);
+    let centered_title = format!("{:left_pad$}{}{:right_pad$}", "", title, "");
 
     let dev_model = truncate_or_pad(&dev.model, 20);
     let dev_brand = truncate_or_pad(&dev.brand.to_uppercase(), 20);
@@ -197,6 +222,14 @@ pub fn format_dashboard(dev: &crate::adb::DeviceInfo, cfg: &AppConfig) -> Vec<St
         "{:<10} Mirror: {:<6}  Invert: {:<6}  Flip-V: {:<6}",
         "Effects:", mirror_val, invert_val, flipv_val
     );
+
+    let status_line = match state {
+        StreamState::StandbyWaitingReconnect => {
+            "Status:    ● STANDBY (Waiting for phone reconnect...)"
+        }
+        StreamState::Error(_) => "Status:    ! STREAM ERROR (Check logs)",
+        _ => "Status:    ● STREAMING LIVE (UVC Virtual Webcam Ready)",
+    };
 
     vec![
         border_top,
@@ -234,10 +267,7 @@ pub fn format_dashboard(dev: &crate::adb::DeviceInfo, cfg: &AppConfig) -> Vec<St
         ),
         box_line(&effects_line, CONTENT_WIDTH),
         border_mid.clone(),
-        box_line(
-            "Status:    ● STREAMING LIVE (UVC Virtual Webcam Ready)",
-            CONTENT_WIDTH,
-        ),
+        box_line(status_line, CONTENT_WIDTH),
         box_line(
             "Compatible apps: Discord, Chromium, Firefox, Zoom, OBS, etc.",
             CONTENT_WIDTH,
@@ -252,12 +282,34 @@ pub fn format_dashboard(dev: &crate::adb::DeviceInfo, cfg: &AppConfig) -> Vec<St
 }
 
 pub fn render_dashboard(dev: &crate::adb::DeviceInfo, cfg: &AppConfig) {
+    render_dashboard_with_state(dev, cfg, &StreamState::Running);
+}
+
+pub fn render_dashboard_with_state(
+    dev: &crate::adb::DeviceInfo,
+    cfg: &AppConfig,
+    state: &StreamState,
+) {
     let mut out = stdout();
     let _ = execute!(out, Clear(ClearType::All), cursor::MoveTo(0, 0));
 
-    let lines = format_dashboard(dev, cfg);
+    if let Ok((cols, rows)) = terminal::size()
+        && cols > 0
+        && rows > 0
+        && (cols < MIN_TUI_COLS || rows < MIN_TUI_ROWS)
+    {
+        let _ = writeln!(
+            out,
+            "PhoneCam v{} — Terminal too small ({cols}x{rows}, need >= {MIN_TUI_COLS}x{MIN_TUI_ROWS}). Press any key to detach.",
+            env!("CARGO_PKG_VERSION")
+        );
+        let _ = out.flush();
+        return;
+    }
+
+    let lines = format_dashboard_with_state(dev, cfg, state);
     for line in lines {
-        println!("{}", line);
+        let _ = write!(out, "{line}\r\n");
     }
 
     let _ = out.flush();
@@ -346,6 +398,25 @@ mod tests {
                 "Empty test: Line {} does not have 68 chars (got {}): '{}'",
                 i, count, line
             );
+        }
+    }
+
+    #[test]
+    fn test_format_dashboard_standby_state() {
+        let dev = DeviceInfo {
+            serial: "MOCK1".to_string(),
+            status: DeviceStatus::Connected,
+            model: "Pixel".to_string(),
+            brand: "Google".to_string(),
+            android_version: "15".to_string(),
+            battery_percent: Some(80),
+            is_charging: Some(false),
+        };
+        let cfg = AppConfig::default();
+        let lines = format_dashboard_with_state(&dev, &cfg, &StreamState::StandbyWaitingReconnect);
+        assert!(lines.iter().any(|l| l.contains("STANDBY")));
+        for line in &lines {
+            assert_eq!(line.chars().count(), 68);
         }
     }
 }
