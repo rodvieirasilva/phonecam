@@ -193,4 +193,23 @@ fn test_config_validation_and_build_info() {
     assert!(!info.git_sha.is_empty());
     assert!(!info.build_timestamp.is_empty());
     assert!(info.release_url.contains("rodvieirasilva/phonecam"));
+
+    // API auth token modes: random, empty/none (disabled), and fixed secret
+    let rand1 = resolve_api_token_value("random").unwrap();
+    let rand2 = resolve_api_token_value("random").unwrap();
+    assert_eq!(rand1.len(), 32);
+    assert_ne!(rand1, rand2);
+    assert_eq!(resolve_api_token_value(""), None);
+    assert_eq!(resolve_api_token_value("none"), None);
+    assert_eq!(resolve_api_token_value("disabled"), None);
+    assert_eq!(
+        resolve_api_token_value("my-fixed-code"),
+        Some("my-fixed-code".to_string())
+    );
+
+    // Auth header validation
+    assert!(validate_auth_header("authorization").is_ok());
+    assert!(validate_auth_header("X-API-Key").is_ok());
+    assert!(validate_auth_header("").is_err());
+    assert!(validate_auth_header("Bad Header\r\n").is_err());
 }

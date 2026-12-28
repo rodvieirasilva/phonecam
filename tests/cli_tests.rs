@@ -164,6 +164,10 @@ fn test_cli_configurable_constants_and_cors() {
         "2500",
         "--log-level",
         "debug",
+        "--api-token",
+        "fixed-secret-42",
+        "--auth-header",
+        "X-PhoneCam-Key",
         "--json",
     ])
     .unwrap();
@@ -183,5 +187,7 @@ fn test_cli_configurable_constants_and_cors() {
     assert_eq!(cli.poll_interval_ms, Some(2000));
     assert_eq!(cli.http_timeout_ms, Some(2500));
     assert_eq!(cli.log_level.as_deref(), Some("debug"));
+    assert_eq!(cli.api_token.as_deref(), Some("fixed-secret-42"));
+    assert_eq!(cli.auth_header.as_deref(), Some("X-PhoneCam-Key"));
     assert!(cli.json);
 }

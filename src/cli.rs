@@ -136,6 +136,14 @@ pub struct Cli {
     )]
     pub cors_origins: Vec<String>,
 
+    /// API auth token mode: 'random' (default), '' or 'none' (disabled), or a fixed secret string
+    #[arg(long, env = "PHONECAM_API_TOKEN")]
+    pub api_token: Option<String>,
+
+    /// HTTP header name used for API authentication (default: authorization)
+    #[arg(long, env = "PHONECAM_AUTH_HEADER")]
+    pub auth_header: Option<String>,
+
     /// Default ADB TCP/IP port when enabling wireless mode
     #[arg(long, env = "PHONECAM_ADB_TCPIP_PORT")]
     pub adb_tcpip_port: Option<u16>,

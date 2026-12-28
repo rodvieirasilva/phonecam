@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
-use crate::config::{DEFAULT_BIND_HOST, DEFAULT_HTTP_TIMEOUT_MS};
+use crate::config::{DEFAULT_AUTH_HEADER, DEFAULT_BIND_HOST, DEFAULT_HTTP_TIMEOUT_MS};
 
 #[derive(Debug, Clone)]
 pub struct LocalApiClient {
@@ -10,15 +10,38 @@ pub struct LocalApiClient {
     pub port: u16,
     pub timeout_ms: u64,
     pub api_token: Option<String>,
+    pub auth_header: String,
 }
 
 impl LocalApiClient {
     pub fn new(host: String, port: u16, timeout_ms: u64, api_token: Option<String>) -> Self {
+        Self::with_auth_header(
+            host,
+            port,
+            timeout_ms,
+            api_token,
+            DEFAULT_AUTH_HEADER.to_string(),
+        )
+    }
+
+    pub fn with_auth_header(
+        host: String,
+        port: u16,
+        timeout_ms: u64,
+        api_token: Option<String>,
+        auth_header: String,
+    ) -> Self {
+        let hdr = auth_header.trim().to_string();
         Self {
             host,
             port,
             timeout_ms: timeout_ms.max(100),
-            api_token,
+            api_token: api_token.filter(|t| !t.trim().is_empty()),
+            auth_header: if hdr.is_empty() {
+                DEFAULT_AUTH_HEADER.to_string()
+            } else {
+                hdr
+            },
         }
     }
 
@@ -41,7 +64,13 @@ impl LocalApiClient {
 
     fn auth_header(&self) -> String {
         match self.api_token {
-            Some(ref tok) if !tok.is_empty() => format!("Authorization: Bearer {tok}\r\n"),
+            Some(ref tok) if !tok.is_empty() => {
+                if self.auth_header.eq_ignore_ascii_case("authorization") {
+                    format!("Authorization: Bearer {tok}\r\n")
+                } else {
+                    format!("{}: {tok}\r\n", self.auth_header)
+                }
+            }
             _ => String::new(),
         }
     }

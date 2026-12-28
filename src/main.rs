@@ -5,8 +5,8 @@ use phonecam::{
     cli::{Cli, Commands},
     config::{AppConfig, UserStateConfig, build_info, parse_cors_origins_csv},
     pipeline::StreamManager,
-    server::{AppState, create_router_with_options},
-    tui, util, v4l2,
+    server::{AppState, create_router_with_auth},
+    tui, v4l2,
 };
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,6 +102,14 @@ fn build_runtime_config(cli: &Cli, user_cfg: &UserStateConfig) -> AppConfig {
         max_log_lines,
         log_file: cli.log_file.clone().or_else(|| user_cfg.log_file.clone()),
         auto_start: cli.auto_start || user_cfg.auto_start,
+        api_token: cli
+            .api_token
+            .clone()
+            .unwrap_or_else(|| user_cfg.api_token.clone()),
+        auth_header: cli
+            .auth_header
+            .clone()
+            .unwrap_or_else(|| user_cfg.auth_header.clone()),
     }
 }
 
@@ -365,10 +373,8 @@ async fn run_gui(config: AppConfig) -> Result<()> {
         config.bind_host, config.port
     );
 
-    let api_token = std::env::var("PHONECAM_API_TOKEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| util::generate_random_hex(16));
+    let api_token = config.resolve_api_token();
+    let auth_header = config.auth_header.clone();
 
     let bind_addr = format!("{}:{}", config.bind_host, config.port);
     let cors_origins = config.cors_allowed_origins.clone();
@@ -377,8 +383,12 @@ async fn run_gui(config: AppConfig) -> Result<()> {
     let stream_mgr = Mutex::new(StreamManager::new(config.clone()));
     let app_state = Arc::new(AppState { stream_mgr });
 
-    let router =
-        create_router_with_options(app_state.clone(), &cors_origins, Some(api_token.clone()));
+    let router = create_router_with_auth(
+        app_state.clone(),
+        &cors_origins,
+        api_token.clone(),
+        &auth_header,
+    );
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await
         .with_context(|| format!("Failed to bind local IPC server to {}", bind_addr))?;
@@ -444,11 +454,7 @@ async fn run_gui(config: AppConfig) -> Result<()> {
     #[cfg(feature = "gui")]
     {
         info!("Launching native GTK4/Adwaita desktop window...");
-        let _ = phonecam::ui::run_desktop_ui_with_config(
-            config,
-            Some(api_token),
-            shutdown_flag.clone(),
-        );
+        let _ = phonecam::ui::run_desktop_ui_with_config(config, api_token, shutdown_flag.clone());
     }
     #[cfg(not(feature = "gui"))]
     {

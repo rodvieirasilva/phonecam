@@ -61,6 +61,13 @@ bind_host = "127.0.0.1"
 port = 41789
 # Explicit CORS allowed origins (empty = cross-origin requests blocked by default; set ["*"] to allow all)
 cors_allowed_origins = []
+# API auth token mode (overridable via PHONECAM_API_TOKEN / --api-token):
+#   "random"            -> generate a fresh random token on each launch (default)
+#   "" or "none"        -> disable auth header checks
+#   "<fixed-secret>"    -> require this exact token
+api_token = "random"
+# HTTP header name used for API auth (overridable via PHONECAM_AUTH_HEADER / --auth-header)
+auth_header = "authorization"
 
 # ADB Wi-Fi TCP/IP default port (overridable via PHONECAM_ADB_TCPIP_PORT)
 adb_tcpip_port = 5555

@@ -33,6 +33,7 @@ struct RouterState {
     app: Arc<AppState>,
     camera_cache: Arc<Mutex<CameraCache>>,
     api_token: Option<String>,
+    auth_header: String,
 }
 
 #[derive(Serialize)]
@@ -86,7 +87,7 @@ pub struct EnableTcpipPayload {
 
 /// Build an optional CORS layer from explicit configuration.
 /// Empty `allowed_origins` means NO permissive CORS header is emitted (strict default).
-pub fn build_cors_layer(allowed_origins: &[String]) -> Option<CorsLayer> {
+pub fn build_cors_layer(allowed_origins: &[String], auth_header: &str) -> Option<CorsLayer> {
     let cleaned: Vec<&str> = allowed_origins
         .iter()
         .map(|s| s.trim())
@@ -97,7 +98,12 @@ pub fn build_cors_layer(allowed_origins: &[String]) -> Option<CorsLayer> {
     }
 
     let methods = [Method::GET, Method::POST, Method::OPTIONS];
-    let headers = [header::CONTENT_TYPE, header::AUTHORIZATION];
+    let mut headers = vec![header::CONTENT_TYPE, header::AUTHORIZATION];
+    if let Ok(custom_hdr) = header::HeaderName::from_bytes(auth_header.trim().as_bytes())
+        && !headers.contains(&custom_hdr)
+    {
+        headers.push(custom_hdr);
+    }
 
     if cleaned.contains(&"*") {
         return Some(
@@ -126,12 +132,15 @@ pub fn build_cors_layer(allowed_origins: &[String]) -> Option<CorsLayer> {
 }
 
 pub fn create_router(state: Arc<AppState>) -> Router {
-    let cors_origins = state
+    let (cors_origins, auth_header) = state
         .stream_mgr
         .lock()
-        .map(|m| m.current_config().cors_allowed_origins.clone())
-        .unwrap_or_default();
-    create_router_with_options(state, &cors_origins, None)
+        .map(|m| {
+            let c = m.current_config();
+            (c.cors_allowed_origins.clone(), c.auth_header.clone())
+        })
+        .unwrap_or_else(|_| (Vec::new(), crate::config::DEFAULT_AUTH_HEADER.to_string()));
+    create_router_with_auth(state, &cors_origins, None, &auth_header)
 }
 
 pub fn create_router_with_options(
@@ -139,10 +148,32 @@ pub fn create_router_with_options(
     cors_allowed_origins: &[String],
     api_token: Option<String>,
 ) -> Router {
+    create_router_with_auth(
+        state,
+        cors_allowed_origins,
+        api_token,
+        crate::config::DEFAULT_AUTH_HEADER,
+    )
+}
+
+pub fn create_router_with_auth(
+    state: Arc<AppState>,
+    cors_allowed_origins: &[String],
+    api_token: Option<String>,
+    auth_header: &str,
+) -> Router {
+    let normalized_header = auth_header.trim().to_ascii_lowercase();
+    let effective_header = if normalized_header.is_empty() {
+        crate::config::DEFAULT_AUTH_HEADER.to_string()
+    } else {
+        normalized_header
+    };
+
     let router_state = RouterState {
         app: state,
         camera_cache: Arc::new(Mutex::new(CameraCache::default())),
-        api_token,
+        api_token: api_token.filter(|t| !t.trim().is_empty()),
+        auth_header: effective_header.clone(),
     };
 
     let api_routes = Router::new()
@@ -170,7 +201,7 @@ pub fn create_router_with_options(
         .merge(api_routes)
         .with_state(router_state);
 
-    if let Some(cors) = build_cors_layer(cors_allowed_origins) {
+    if let Some(cors) = build_cors_layer(cors_allowed_origins, &effective_header) {
         router = router.layer(cors);
     }
 
@@ -179,17 +210,19 @@ pub fn create_router_with_options(
 
 async fn require_api_token(State(state): State<RouterState>, req: Request, next: Next) -> Response {
     if let Some(ref expected) = state.api_token {
-        let provided = req
+        let header_val = req
             .headers()
-            .get(header::AUTHORIZATION)
+            .get(state.auth_header.as_str())
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "));
+            .map(str::trim);
+
+        let provided = header_val.map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
         if provided != Some(expected.as_str()) {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({
                     "success": false,
-                    "error": "Unauthorized: missing or invalid API bearer token"
+                    "error": format!("Unauthorized: missing or invalid '{}' header", state.auth_header)
                 })),
             )
                 .into_response();

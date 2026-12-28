@@ -83,11 +83,12 @@ pub fn build_ui_window_with_config(
 ) -> adw::ApplicationWindow {
     let user_cfg = Rc::new(RefCell::new(UserStateConfig::load()));
     let initial_cfg = user_cfg.borrow().clone();
-    let api_client = LocalApiClient::new(
+    let api_client = LocalApiClient::with_auth_header(
         runtime_cfg.bind_host.clone(),
         runtime_cfg.port,
         runtime_cfg.http_timeout_ms,
         api_token,
+        runtime_cfg.auth_header.clone(),
     );
 
     let ui = build_widgets(app, &runtime_cfg, &initial_cfg);

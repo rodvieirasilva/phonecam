@@ -319,6 +319,63 @@ async fn test_api_bearer_token_authentication() {
 }
 
 #[tokio::test]
+async fn test_custom_auth_header_and_disabled_auth_modes() {
+    use phonecam::server::create_router_with_auth;
+
+    // 1. Custom header (e.g. X-API-Key) with fixed code
+    let cfg = AppConfig::default();
+    let state = Arc::new(AppState {
+        stream_mgr: Mutex::new(StreamManager::new(cfg)),
+    });
+    let app_custom =
+        create_router_with_auth(state, &[], Some("fixed-key-99".to_string()), "X-API-Key");
+
+    let res_missing = app_custom
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/logs")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_missing.status(), StatusCode::UNAUTHORIZED);
+
+    let res_ok = app_custom
+        .oneshot(
+            Request::builder()
+                .uri("/api/logs")
+                .method("GET")
+                .header("X-API-Key", "fixed-key-99")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ok.status(), StatusCode::OK);
+
+    // 2. Empty/disabled token -> open without auth header
+    let cfg2 = AppConfig::default();
+    let state2 = Arc::new(AppState {
+        stream_mgr: Mutex::new(StreamManager::new(cfg2)),
+    });
+    let app_open = create_router_with_auth(state2, &[], Some(String::new()), "authorization");
+    let res_open = app_open
+        .oneshot(
+            Request::builder()
+                .uri("/api/logs")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_open.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn test_input_validation_rejects_malicious_payloads() {
     let (app, _) = setup_test_app();
 

@@ -20,6 +20,8 @@ pub const DEFAULT_MAX_LOG_LINES: usize = 60;
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const DEFAULT_ACCENT_COLOR: &str = "#7aa2f7";
 pub const DEFAULT_DOCS_URL: &str = "https://github.com/rom1v/scrcpy/blob/master/doc/connection.md";
+pub const DEFAULT_API_TOKEN_MODE: &str = "random";
+pub const DEFAULT_AUTH_HEADER: &str = "authorization";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BuildInfo {
@@ -96,6 +98,12 @@ fn default_accent() -> String {
 fn default_docs_url() -> String {
     DEFAULT_DOCS_URL.to_string()
 }
+fn default_api_token_mode() -> String {
+    DEFAULT_API_TOKEN_MODE.to_string()
+}
+fn default_auth_header() -> String {
+    DEFAULT_AUTH_HEADER.to_string()
+}
 fn default_last_ip() -> String {
     format!("192.168.1.50:{DEFAULT_ADB_TCPIP_PORT}")
 }
@@ -165,6 +173,10 @@ pub struct AppConfig {
     pub log_file: Option<String>,
     #[serde(default)]
     pub auto_start: bool,
+    #[serde(default = "default_api_token_mode")]
+    pub api_token: String,
+    #[serde(default = "default_auth_header")]
+    pub auth_header: String,
 }
 
 impl Default for AppConfig {
@@ -197,6 +209,8 @@ impl Default for AppConfig {
             max_log_lines: DEFAULT_MAX_LOG_LINES,
             log_file: None,
             auto_start: false,
+            api_token: DEFAULT_API_TOKEN_MODE.to_string(),
+            auth_header: DEFAULT_AUTH_HEADER.to_string(),
         }
     }
 }
@@ -266,8 +280,49 @@ impl AppConfig {
             );
         }
         validate_bind_host(&self.bind_host)?;
+        validate_auth_header(&self.auth_header)?;
         Ok(())
     }
+
+    /// Resolve the effective runtime API token from `api_token`:
+    /// - `""` / `"none"` / `"disabled"` -> `None` (no auth header required)
+    /// - `"random"` -> freshly generated 32-hex random token
+    /// - any other non-empty string -> fixed user-configured token
+    pub fn resolve_api_token(&self) -> Option<String> {
+        resolve_api_token_value(&self.api_token)
+    }
+}
+
+/// Resolve a configured token spec (`"random"`, `""`/`"none"`/`"disabled"`, or fixed token).
+pub fn resolve_api_token_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("disabled")
+    {
+        None
+    } else if trimmed.eq_ignore_ascii_case("random") {
+        Some(crate::util::generate_random_hex(16))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn validate_auth_header(header_name: &str) -> Result<()> {
+    let trimmed = header_name.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        bail!("Invalid auth_header: must be 1..64 ASCII HTTP token characters");
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        bail!(
+            "Invalid auth_header '{}': only ASCII letters, digits, '-' and '_' are allowed",
+            header_name
+        );
+    }
+    Ok(())
 }
 
 pub fn validate_facing(facing: &str) -> Result<()> {
@@ -466,6 +521,10 @@ pub struct UserStateConfig {
     pub default_accent: String,
     #[serde(default = "default_docs_url")]
     pub docs_url: String,
+    #[serde(default = "default_api_token_mode")]
+    pub api_token: String,
+    #[serde(default = "default_auth_header")]
+    pub auth_header: String,
 }
 
 impl Default for UserStateConfig {
@@ -504,6 +563,8 @@ impl Default for UserStateConfig {
             log_file: None,
             default_accent: DEFAULT_ACCENT_COLOR.to_string(),
             docs_url: DEFAULT_DOCS_URL.to_string(),
+            api_token: DEFAULT_API_TOKEN_MODE.to_string(),
+            auth_header: DEFAULT_AUTH_HEADER.to_string(),
         }
     }
 }
