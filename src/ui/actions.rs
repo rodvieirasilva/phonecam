@@ -23,9 +23,13 @@ pub fn wire_settings_and_wifi_actions(
         let _ = ucfg_as.borrow().save();
     });
 
+    let is_up_rot = is_updating.clone();
     let ucfg_rot = user_cfg.clone();
     let client_rot = api_client.clone();
     ui.combo_rotation.connect_selected_notify(move |combo| {
+        if is_up_rot.load(Ordering::SeqCst) {
+            return;
+        }
         let rot = match combo.selected() {
             1 => 90,
             2 => 180,
@@ -35,9 +39,10 @@ pub fn wire_settings_and_wifi_actions(
         ucfg_rot.borrow_mut().rotation = rot;
         ucfg_rot.borrow_mut().flip_v = rot == 180;
         let _ = ucfg_rot.borrow().save();
-        let _ = client_rot.post(
+        client_rot.post_async(
             "/api/set-rotation",
-            Some(&serde_json::json!({ "rotation": rot })),
+            Some(serde_json::json!({ "rotation": rot })),
+            |_| {},
         );
     });
 
@@ -48,25 +53,30 @@ pub fn wire_settings_and_wifi_actions(
         ucfg_fliph.borrow_mut().flip_h = sw.is_active();
         let _ = ucfg_fliph.borrow().save();
         if !is_up_fliph.load(Ordering::SeqCst) {
-            let _ = client_fliph.post("/api/toggle-flip-h", None);
+            client_fliph.post_async("/api/toggle-flip-h", None, |_| {});
         }
     });
 
-    let is_up_inv = is_updating;
+    let is_up_inv = is_updating.clone();
     let ucfg_inv = user_cfg.clone();
     let client_inv = api_client.clone();
     ui.switch_invert.connect_active_notify(move |sw| {
         ucfg_inv.borrow_mut().invert = sw.is_active();
         let _ = ucfg_inv.borrow().save();
         if !is_up_inv.load(Ordering::SeqCst) {
-            let _ = client_inv.post("/api/toggle-invert", None);
+            client_inv.post_async("/api/toggle-invert", None, |_| {});
         }
     });
 
+    let is_up_torch = is_updating.clone();
     let ucfg_torch = user_cfg.clone();
+    let client_torch = api_client.clone();
     ui.switch_torch.connect_active_notify(move |sw| {
         ucfg_torch.borrow_mut().torch = sw.is_active();
         let _ = ucfg_torch.borrow().save();
+        if !is_up_torch.load(Ordering::SeqCst) {
+            client_torch.post_async("/api/toggle-torch", None, |_| {});
+        }
     });
 
     let ucfg_res = user_cfg.clone();
@@ -95,11 +105,23 @@ pub fn wire_settings_and_wifi_actions(
         let _ = ucfg_crop.borrow().save();
     });
 
+    let is_up_lens = is_updating;
     let ucfg_lens = user_cfg.clone();
+    let client_lens = api_client.clone();
     ui.combo_camera_lens.connect_selected_notify(move |combo| {
+        if is_up_lens.load(Ordering::SeqCst) {
+            return;
+        }
         let sel = combo.selected();
         if sel == 0 {
             ucfg_lens.borrow_mut().camera_id = None;
+            let facing = ucfg_lens.borrow().facing.clone();
+            let _ = ucfg_lens.borrow().save();
+            client_lens.post_async(
+                "/api/set-facing",
+                Some(serde_json::json!({ "facing": facing })),
+                |_| {},
+            );
         } else if let Some(item) = combo
             .model()
             .and_then(|m| m.downcast::<gtk4::StringList>().ok())
@@ -107,10 +129,24 @@ pub fn wire_settings_and_wifi_actions(
             && let Some(id_str) = str_val
                 .strip_prefix("Camera ")
                 .and_then(|s| s.split_whitespace().next())
+            && let Ok(cam_id) = id_str.parse::<u32>()
         {
+            let facing = if str_val.contains("(front") {
+                "front"
+            } else if str_val.contains("(external") {
+                "external"
+            } else {
+                "back"
+            };
             ucfg_lens.borrow_mut().camera_id = Some(id_str.to_string());
+            ucfg_lens.borrow_mut().facing = facing.to_string();
+            let _ = ucfg_lens.borrow().save();
+            client_lens.post_async(
+                "/api/select-camera",
+                Some(serde_json::json!({ "id": cam_id, "facing": facing })),
+                |_| {},
+            );
         }
-        let _ = ucfg_lens.borrow().save();
     });
 
     for (btn, facing, other_btn) in [
@@ -128,9 +164,10 @@ pub fn wire_settings_and_wifi_actions(
                 other.remove_css_class("suggested-action");
                 ucfg.borrow_mut().facing = facing_str.clone();
                 let _ = ucfg.borrow().save();
-                let _ = client.post(
+                client.post_async(
                     "/api/set-facing",
-                    Some(&serde_json::json!({ "facing": facing_str })),
+                    Some(serde_json::json!({ "facing": facing_str })),
+                    |_| {},
                 );
             }
         });

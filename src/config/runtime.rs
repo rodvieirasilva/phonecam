@@ -1,7 +1,7 @@
 use crate::cli::Cli;
-use crate::config::{AppConfig, UserStateConfig, parse_cors_origins_csv};
+use crate::config::{AppConfig, DEFAULT_FPS, UserStateConfig, parse_cors_origins_csv};
 
-/// Merge runtime config with precedence: CLI flags > Env vars > config.toml > Defaults.
+/// Merge runtime config with strict precedence: CLI flags > Env vars > config.toml > Defaults.
 pub fn build_runtime_config(cli: &Cli, user_cfg: &UserStateConfig) -> AppConfig {
     let cors_allowed_origins = if !cli.cors_origins.is_empty() {
         cli.cors_origins
@@ -28,25 +28,35 @@ pub fn build_runtime_config(cli: &Cli, user_cfg: &UserStateConfig) -> AppConfig 
         .and_then(|v| v.parse().ok())
         .unwrap_or(user_cfg.max_log_lines);
 
+    let camera_id = cli
+        .camera_id
+        .or_else(|| user_cfg.camera_id.as_deref().and_then(|s| s.parse().ok()));
+
     AppConfig {
-        video_nr: cli.video_nr,
+        video_nr: cli.video_nr.unwrap_or(user_cfg.video_nr),
         card_label: cli
             .card_label
             .clone()
             .unwrap_or_else(|| user_cfg.card_label.clone()),
-        facing: cli.facing.clone(),
-        camera_id: cli.camera_id,
-        resolution: cli.res.clone(),
-        camera_ar: cli.camera_ar.clone(),
-        crop: cli.crop.clone(),
-        fps: cli.fps,
-        flip_h: cli.mirror,
-        flip_v: cli.flip_v,
-        rotation: cli.rotation,
-        invert: cli.invert,
-        preview: cli.preview,
-        torch: cli.torch,
-        port: cli.port,
+        facing: cli
+            .facing
+            .clone()
+            .unwrap_or_else(|| user_cfg.facing.clone()),
+        camera_id,
+        resolution: cli
+            .res
+            .clone()
+            .unwrap_or_else(|| user_cfg.resolution.clone()),
+        camera_ar: cli.camera_ar.clone().or_else(|| user_cfg.camera_ar.clone()),
+        crop: cli.crop.clone().or_else(|| user_cfg.crop.clone()),
+        fps: cli.fps.unwrap_or(DEFAULT_FPS),
+        flip_h: cli.mirror || user_cfg.flip_h,
+        flip_v: cli.flip_v || user_cfg.flip_v,
+        rotation: cli.rotation.unwrap_or(user_cfg.rotation),
+        invert: cli.invert || user_cfg.invert,
+        preview: cli.preview || user_cfg.preview,
+        torch: cli.torch || user_cfg.torch,
+        port: cli.port.unwrap_or(user_cfg.port),
         bind_host: cli
             .bind_host
             .clone()

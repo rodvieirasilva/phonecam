@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::fs::{self, OpenOptions};
 
 use crate::adb;
 use crate::cli::{Cli, Commands};
@@ -7,7 +8,7 @@ use crate::v4l2;
 
 pub use crate::config::build_runtime_config;
 
-pub fn init_logging(cli_level: Option<&str>, user_cfg: &UserStateConfig) {
+pub fn init_logging(cli_level: Option<&str>, user_cfg: &UserStateConfig, is_tui: bool) {
     let resolved_level = cli_level
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -27,6 +28,32 @@ pub fn init_logging(cli_level: Option<&str>, user_cfg: &UserStateConfig) {
 
     let filter = tracing_subscriber::EnvFilter::try_new(&filter_str)
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+
+    // Never write tracing logs to stderr while the raw-mode TUI owns the screen
+    if is_tui {
+        let log_path = user_cfg
+            .log_file
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::util::default_log_file);
+        if let Some(parent) = log_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+            let _ = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .with_env_filter(filter)
+                .try_init();
+            return;
+        }
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .with_env_filter(filter)
+            .try_init();
+        return;
+    }
 
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -60,6 +87,7 @@ pub fn handle_one_shot(cli: &Cli, user_cfg: &UserStateConfig) -> Result<bool> {
     }
 
     let default_tcpip_port = cli.adb_tcpip_port.unwrap_or(user_cfg.adb_tcpip_port);
+    let effective_video_nr = cli.video_nr.unwrap_or(user_cfg.video_nr);
 
     if let Some(ref addr) = cli.wifi {
         eprintln!("Connecting to phone via ADB Wi-Fi at {}...", addr);
@@ -124,7 +152,7 @@ pub fn handle_one_shot(cli: &Cli, user_cfg: &UserStateConfig) -> Result<bool> {
     }
 
     if cli.status {
-        run_status(cli.video_nr, cli.json)?;
+        run_status(effective_video_nr, cli.json)?;
         return Ok(true);
     }
 
@@ -135,7 +163,7 @@ pub fn handle_one_shot(cli: &Cli, user_cfg: &UserStateConfig) -> Result<bool> {
 
     if cli.detach {
         println!("Detaching virtual webcam and terminating active streams...");
-        let _ = v4l2::detach_loopback_device(cli.video_nr);
+        let _ = v4l2::detach_loopback_device(effective_video_nr);
         println!("✓ Done.");
         return Ok(true);
     }

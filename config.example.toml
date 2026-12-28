@@ -4,13 +4,12 @@
 # Precedence: CLI flags > Environment variables > config.toml > Defaults
 # ==============================================================================
 
-# Default IP address and port for ADB over Wi-Fi
-last_ip = "192.168.1.50:5555"
+# Default IP address and port for ADB over Wi-Fi (empty by default so USB-only users skip LAN probing)
+# Example: last_ip = "192.168.1.50:5555"
+last_ip = ""
 
 # List of remembered IP addresses for ADB over Wi-Fi
-saved_ips = [
-    "192.168.1.50:5555"
-]
+saved_ips = []
 
 # Camera facing: "back" or "front"
 facing = "back"
@@ -75,7 +74,7 @@ adb_tcpip_port = 5555
 # Timings & intervals in milliseconds (overridable via PHONECAM_*_MS)
 health_interval_ms = 1000
 poll_interval_ms = 1500
-http_timeout_ms = 1500
+http_timeout_ms = 8000
 startup_wait_ms = 800
 wifi_settle_ms = 600
 

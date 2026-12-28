@@ -12,7 +12,7 @@ Before cutting any release, every quality gate and test suite must pass 100% cle
 # 1. Format & strict linter checks
 mise run check        # or: cargo fmt --check && cargo clippy --all-targets -- -D warnings
 
-# 2. Unit & integration test suite (51 tests)
+# 2. Unit & integration test suite
 mise run test         # or: cargo test --all-targets
 
 # 3. Cross-compile optimized ARM64 binary
@@ -51,8 +51,8 @@ When incrementing the version (e.g. from `0.1.0` to `0.2.2`):
 | `Cargo.toml` | `[package] version = "X.Y.Z"` | Crates version |
 | `src/cli.rs` | Uses `env!("CARGO_PKG_VERSION")` | `phonecam --version` matches |
 | `pkgbuild/PKGBUILD` | `pkgver=X.Y.Z`, `pkgrel=1` | Arch Linux packaging |
-| `src/ui/gtk_app.rs` | Uses `env!("CARGO_PKG_VERSION")` | Window title: `PhoneCam vX.Y.Z` |
-| `src/tui.rs` | Uses `env!("CARGO_PKG_VERSION")` | Header: `PHONECAM VIRTUAL WEBCAM (vX.Y.Z)` |
+| `src/ui/widgets.rs` | Uses `build_info()` | Window title: `PhoneCam vX.Y.Z` + Build Info row |
+| `src/tui/render.rs` | Uses `CARGO_PKG_VERSION` & `PHONECAM_GIT_SHA` | Header: `PHONECAM VIRTUAL WEBCAM vX.Y.Z (sha)` |
 | `README.md` | Version badges / feature highlights | Documentation accuracy |
 | `AGENTS.md` | Architecture, versioning & test standards | Contributor guidelines |
 | `assets/*.png` | Regenerate with `./scripts/capture-screenshot.sh` | Live screenshots reflect version |
@@ -95,12 +95,12 @@ phonecam --version
 ```bash
 # 1. Commit changes
 git add -A
-git commit -m "chore(release): bump version to v0.2.1"
+git commit -m "chore(release): bump version to vX.Y.Z"
 git push origin master
 
 # 2. Create annotated tag
-git tag -a v0.2.1 -m "Release v0.2.1"
-git push origin v0.2.1
+git tag -a vX.Y.Z -m "Release vX.Y.Z"
+git push origin vX.Y.Z
 ```
 
 Pushing the `v*` tag automatically triggers the GitHub Actions `.github/workflows/release.yml` workflow, compiling release binaries for `x86_64` and `aarch64`, generating `.tar.gz` archives and `.sha256` checksums, and publishing the GitHub release.

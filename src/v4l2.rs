@@ -4,8 +4,21 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::{info, warn};
 
-use crate::config::{DEFAULT_V4L2_MAX_BUFFERS, validate_card_label};
+use crate::config::{
+    DEFAULT_CARD_LABEL, DEFAULT_V4L2_MAX_BUFFERS, DEFAULT_VIDEO_NR, validate_card_label,
+};
+use crate::installer::V4L2_HELPER_PATH;
 use crate::util::run_elevated;
+
+fn has_v4l2_helper() -> bool {
+    Path::new(V4L2_HELPER_PATH).exists()
+}
+
+fn is_default_device(video_nr: u32, card_label: &str, max_buffers: u32) -> bool {
+    video_nr == DEFAULT_VIDEO_NR
+        && card_label == DEFAULT_CARD_LABEL
+        && max_buffers == DEFAULT_V4L2_MAX_BUFFERS
+}
 
 /// Check if v4l2loopback module is currently loaded in the kernel
 pub fn is_module_loaded() -> bool {
@@ -25,9 +38,26 @@ pub fn is_device_present(video_nr: u32) -> bool {
     Path::new(&path).exists()
 }
 
+fn elevate_chmod_device(video_nr: u32, dev_path: &str) {
+    if video_nr == DEFAULT_VIDEO_NR
+        && has_v4l2_helper()
+        && run_elevated(V4L2_HELPER_PATH, &["chmod"]).is_ok()
+    {
+        return;
+    }
+    let _ = run_elevated("/usr/bin/chmod", &["666", dev_path]);
+}
+
+fn elevate_unload_module() -> Result<String> {
+    if has_v4l2_helper()
+        && let Ok(out) = run_elevated(V4L2_HELPER_PATH, &["unload"])
+    {
+        return Ok(out);
+    }
+    run_elevated("/usr/bin/rmmod", &["v4l2loopback"])
+}
+
 /// Ensure that v4l2loopback is loaded and the video device is ready.
-/// If the device already exists (e.g. from boot autoload or udev rule),
-/// no root / sudo elevation is triggered.
 pub fn setup_loopback_device(video_nr: u32, card_label: &str) -> Result<PathBuf> {
     setup_loopback_device_with_buffers(video_nr, card_label, DEFAULT_V4L2_MAX_BUFFERS)
 }
@@ -54,26 +84,22 @@ pub fn setup_loopback_device_with_buffers(
 
     if is_device_present(video_nr) {
         info!("Virtual video device {} already exists", dev_path);
-        // If writable by current user, return immediately with zero root execution
         if let Ok(file) = fs::OpenOptions::new().write(true).open(&dev_buf) {
             drop(file);
             set_as_default_camera();
             return Ok(dev_buf);
         }
-        // Otherwise fix permissions via one-time elevated chmod
-        let _ = run_elevated("chmod", &["666", &dev_path]);
+        elevate_chmod_device(video_nr, &dev_path);
         set_as_default_camera();
         return Ok(dev_buf);
     }
 
-    // If module is already loaded but the target video device is missing,
-    // unload first to ensure clean single-device initialization with video_nr.
     if is_module_loaded() {
         info!(
             "v4l2loopback is loaded without {}, reloading cleanly...",
             dev_path
         );
-        let _ = run_elevated("rmmod", &["v4l2loopback"]);
+        let _ = elevate_unload_module();
     }
 
     info!(
@@ -81,26 +107,28 @@ pub fn setup_loopback_device_with_buffers(
         dev_path, card_label
     );
 
-    let nr_arg = format!("video_nr={}", video_nr);
-    let label_arg = format!("card_label={}", card_label);
-    let buffers_arg = format!("max_buffers={}", max_buffers);
-
-    let output = run_elevated(
-        "modprobe",
-        &[
-            "v4l2loopback",
-            "devices=1",
-            &nr_arg,
-            &label_arg,
-            "exclusive_caps=1",
-            &buffers_arg,
-        ],
-    )
+    let output = if is_default_device(video_nr, card_label, max_buffers) && has_v4l2_helper() {
+        run_elevated(V4L2_HELPER_PATH, &["load"])
+    } else {
+        let nr_arg = format!("video_nr={}", video_nr);
+        let label_arg = format!("card_label={}", card_label);
+        let buffers_arg = format!("max_buffers={}", max_buffers);
+        run_elevated(
+            "/usr/bin/modprobe",
+            &[
+                "v4l2loopback",
+                "devices=1",
+                &nr_arg,
+                &label_arg,
+                "exclusive_caps=1",
+                &buffers_arg,
+            ],
+        )
+    }
     .context("Failed to modprobe v4l2loopback. Is v4l2loopback-dkms installed?")?;
 
     info!("Module loaded: {}", output.trim());
 
-    // Wait up to 2 seconds for device node creation
     for _ in 0..20 {
         if dev_buf.exists() {
             break;
@@ -112,9 +140,7 @@ pub fn setup_loopback_device_with_buffers(
         anyhow::bail!("Virtual device {} was not created after modprobe", dev_path);
     }
 
-    // Set permissions so regular users can write video frames without root
-    let _ = run_elevated("chmod", &["666", &dev_path]);
-
+    elevate_chmod_device(video_nr, &dev_path);
     set_as_default_camera();
 
     info!("Virtual device {} initialized successfully", dev_path);
@@ -164,7 +190,6 @@ pub fn detach_loopback_device(video_nr: u32) -> Result<()> {
         return Ok(());
     }
 
-    // Terminate only PhoneCam's own stream/preview helpers targeting this sink
     let _ = Command::new("pkill")
         .args(["-f", &format!("scrcpy.*--v4l2-sink={}", dev_path)])
         .output();
@@ -175,7 +200,6 @@ pub fn detach_loopback_device(video_nr: u32) -> Result<()> {
         .args(["-f", &format!("ffplay.*PhoneCam Preview.*{}", dev_path)])
         .output();
 
-    // Inspect (do NOT kill) any external consumer apps holding the device open
     if let Ok(out) = Command::new("fuser").arg(&dev_path).output() {
         let pids = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !pids.is_empty() {
@@ -186,9 +210,7 @@ pub fn detach_loopback_device(video_nr: u32) -> Result<()> {
         }
     }
 
-    // Try rmmod (succeeds cleanly when no consumer holds the device)
-    let res = run_elevated("rmmod", &["v4l2loopback"]);
-    match res {
+    match elevate_unload_module() {
         Ok(_) => {
             info!("Successfully unloaded v4l2loopback kernel module");
             Ok(())

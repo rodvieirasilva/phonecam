@@ -1,9 +1,30 @@
 use anyhow::Result;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::{StreamManager, StreamState};
+
+/// Probe whether a smartphone is connected over ADB without holding any StreamManager lock.
+pub fn probe_device_ready_for_reconnect() -> bool {
+    let is_connected = matches!(
+        crate::adb::detect_device(),
+        Ok(ref d) if d.status == crate::adb::DeviceStatus::Connected
+    );
+    if is_connected {
+        return true;
+    }
+
+    let state_cfg = crate::config::UserStateConfig::load();
+    let ip = state_cfg.last_ip.trim();
+    if !ip.is_empty() && crate::adb::connect_wifi(ip).is_ok() {
+        return matches!(
+            crate::adb::detect_device(),
+            Ok(ref d) if d.status == crate::adb::DeviceStatus::Connected
+        );
+    }
+    false
+}
 
 impl StreamManager {
     /// Enter standby mode (e.g. when USB cable is unplugged or Wi-Fi dropped).
@@ -54,44 +75,46 @@ impl StreamManager {
         }
     }
 
-    /// Check health and perform automatic recovery when cable is reconnected
-    pub fn check_and_recover(&mut self) -> Result<()> {
-        match self.state {
-            StreamState::Running => {
-                if !self.is_running() {
-                    info!(
-                        "Stream process exited unexpectedly (cable unplugged or Wi-Fi drop); entering standby mode..."
-                    );
-                    if let Some(mut child) = self.active_child.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                    if let Some(mut child) = self.ffmpeg_child.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                    let _ = self.enter_standby();
+    /// Transition from Running -> Standby if the stream died unexpectedly (fast, lock-safe).
+    pub fn check_running_health(&mut self) {
+        if self.state == StreamState::Running && !self.is_running() {
+            info!(
+                "Stream process exited unexpectedly (cable unplugged or Wi-Fi drop); entering standby mode..."
+            );
+            for slot in [&mut self.active_child, &mut self.ffmpeg_child] {
+                if let Some(mut child) = slot.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
                 }
             }
-            StreamState::StandbyWaitingReconnect => {
-                let dev_res = crate::adb::detect_device();
-                let is_connected = match dev_res {
-                    Ok(ref d) => d.status == crate::adb::DeviceStatus::Connected,
-                    _ => false,
-                };
+            let _ = self.enter_standby();
+        }
+    }
 
-                if is_connected {
-                    info!("Phone reconnected! Exiting standby and resuming live stream...");
-                    self.exit_standby();
-                    std::thread::sleep(Duration::from_millis(150));
-                    let cfg = self.config.clone();
-                    let _ = self.start(cfg);
-                } else {
-                    let state_cfg = crate::config::UserStateConfig::load();
-                    if !state_cfg.last_ip.is_empty() {
-                        let _ = crate::adb::connect_wifi(&state_cfg.last_ip);
-                    }
-                }
+    /// Attempt to resume live streaming from standby; re-enters standby if startup fails transiently.
+    pub fn resume_from_standby(&mut self) {
+        if self.state != StreamState::StandbyWaitingReconnect {
+            return;
+        }
+        info!("Phone reconnected! Exiting standby and resuming live stream...");
+        self.exit_standby();
+        std::thread::sleep(Duration::from_millis(150));
+        let cfg = self.config.clone();
+        if let Err(e) = self.start(cfg) {
+            warn!(
+                "Reconnect stream start failed transiently ({}); staying in standby to retry",
+                e
+            );
+            let _ = self.enter_standby();
+        }
+    }
+
+    /// Check health and perform automatic recovery when cable is reconnected.
+    pub fn check_and_recover(&mut self) -> Result<()> {
+        match self.state {
+            StreamState::Running => self.check_running_health(),
+            StreamState::StandbyWaitingReconnect if probe_device_ready_for_reconnect() => {
+                self.resume_from_standby();
             }
             _ => {}
         }

@@ -4,17 +4,15 @@ use axum::{
     http::StatusCode,
 };
 
-use super::{
-    CameraSelectPayload, FacingPayload, RotationPayload, RouterState, StatusQuery, StatusResponse,
-};
+use super::{RouterState, StartStreamPayload, StatusQuery, StatusResponse};
 use crate::adb::{DeviceInfo, DeviceStatus, detect_device, list_cameras};
-use crate::config::{AppConfig, BuildInfo, build_info, validate_facing, validate_rotation};
+use crate::config::{BuildInfo, build_info};
 use crate::pipeline::StreamState;
 use crate::util::get_omarchy_accent;
 use crate::v4l2::is_device_present;
 
-type ApiError = (StatusCode, Json<serde_json::Value>);
-type ApiResult = Result<Json<serde_json::Value>, ApiError>;
+pub(crate) type ApiError = (StatusCode, Json<serde_json::Value>);
+pub(crate) type ApiResult = Result<Json<serde_json::Value>, ApiError>;
 
 pub(crate) fn json_err(status: StatusCode, msg: impl Into<String>) -> ApiError {
     (
@@ -34,15 +32,17 @@ pub(crate) async fn version_endpoint() -> Json<BuildInfo> {
 pub(crate) async fn get_status(
     State(state): State<RouterState>,
     Query(query): Query<StatusQuery>,
-) -> Json<StatusResponse> {
+) -> Result<Json<StatusResponse>, ApiError> {
     let app = state.app.clone();
     let cache = state.camera_cache.clone();
     let force_refresh = query.refresh;
 
-    let resp = tokio::task::spawn_blocking(move || {
+    let resp = tokio::task::spawn_blocking(move || -> Result<StatusResponse, String> {
         let (is_streaming, is_standby, config) = {
-            let mut mgr = app.stream_mgr.lock().unwrap();
-            let _ = mgr.check_and_recover();
+            let mut mgr = app
+                .stream_mgr
+                .lock()
+                .map_err(|_| "Stream manager state lock poisoned".to_string())?;
             let standby = *mgr.state() == StreamState::StandbyWaitingReconnect;
             let streaming = mgr.is_running() || standby;
             let cfg = mgr.current_config().clone();
@@ -60,32 +60,33 @@ pub(crate) async fn get_status(
         });
 
         let cameras = if device.status == DeviceStatus::Connected && !device.serial.is_empty() {
-            let cached = {
-                let guard = cache.lock().unwrap();
+            let cached = cache.lock().ok().and_then(|guard| {
                 if !force_refresh && guard.serial.as_deref() == Some(device.serial.as_str()) {
                     Some(guard.cameras.clone())
                 } else {
                     None
                 }
-            };
+            });
             match cached {
                 Some(cams) => cams,
                 None => {
                     let fetched = list_cameras(Some(&device.serial)).unwrap_or_default();
-                    let mut guard = cache.lock().unwrap();
-                    guard.serial = Some(device.serial.clone());
-                    guard.cameras = fetched.clone();
+                    if let Ok(mut guard) = cache.lock() {
+                        guard.serial = Some(device.serial.clone());
+                        guard.cameras = fetched.clone();
+                    }
                     fetched
                 }
             }
         } else {
-            let mut guard = cache.lock().unwrap();
-            guard.serial = None;
-            guard.cameras.clear();
+            if let Ok(mut guard) = cache.lock() {
+                guard.serial = None;
+                guard.cameras.clear();
+            }
             Vec::new()
         };
 
-        StatusResponse {
+        Ok(StatusResponse {
             v4l2_device_present: is_device_present(config.video_nr),
             accent_color: get_omarchy_accent(),
             build: build_info(),
@@ -94,18 +95,59 @@ pub(crate) async fn get_status(
             config,
             is_streaming,
             is_standby,
-        }
+        })
     })
     .await
-    .expect("status worker panicked");
+    .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    Json(resp)
+    Ok(Json(resp))
 }
 
 pub(crate) async fn start_stream(
     State(state): State<RouterState>,
-    Json(config): Json<AppConfig>,
+    Json(payload): Json<StartStreamPayload>,
 ) -> ApiResult {
+    let base_cfg = state
+        .app
+        .stream_mgr
+        .lock()
+        .map_err(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "Stream lock poisoned"))?
+        .current_config()
+        .clone();
+
+    let mut config = base_cfg;
+    if let Some(facing) = payload.facing {
+        config.facing = facing;
+    }
+    config.camera_id = payload.camera_id;
+    if let Some(res) = payload.resolution {
+        config.resolution = res;
+    }
+    config.camera_ar = payload.camera_ar;
+    config.crop = payload.crop;
+    if let Some(fps) = payload.fps {
+        config.fps = fps;
+    }
+    if let Some(flip_h) = payload.flip_h {
+        config.flip_h = flip_h;
+    }
+    if let Some(flip_v) = payload.flip_v {
+        config.flip_v = flip_v;
+    }
+    if let Some(rotation) = payload.rotation {
+        config.rotation = rotation;
+    }
+    if let Some(invert) = payload.invert {
+        config.invert = invert;
+    }
+    if let Some(preview) = payload.preview {
+        config.preview = preview;
+    }
+    if let Some(torch) = payload.torch {
+        config.torch = torch;
+    }
+
     if let Err(e) = config.validate() {
         return Err(json_err(StatusCode::BAD_REQUEST, e.to_string()));
     }
@@ -114,6 +156,7 @@ pub(crate) async fn start_stream(
     let app = state.app.clone();
 
     let result = tokio::task::spawn_blocking(move || {
+        // Perform ADB Wi-Fi auto-connect outside the stream_mgr mutex
         if let Ok(dev) = detect_device()
             && dev.status == DeviceStatus::NotFound
         {
@@ -123,7 +166,11 @@ pub(crate) async fn start_stream(
                 std::thread::sleep(std::time::Duration::from_millis(wifi_settle_ms));
             }
         }
-        app.stream_mgr.lock().unwrap().start(config)
+        let mut mgr = app
+            .stream_mgr
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Stream manager state lock poisoned"))?;
+        mgr.start(config)
     })
     .await
     .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -141,9 +188,15 @@ pub(crate) async fn start_stream(
 
 pub(crate) async fn stop_stream(State(state): State<RouterState>) -> ApiResult {
     let app = state.app.clone();
-    let result = tokio::task::spawn_blocking(move || app.stream_mgr.lock().unwrap().stop())
-        .await
-        .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let result = tokio::task::spawn_blocking(move || {
+        let mut mgr = app
+            .stream_mgr
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Stream manager state lock poisoned"))?;
+        mgr.stop()
+    })
+    .await
+    .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     match result {
         Ok(_) => Ok(Json(
@@ -156,115 +209,12 @@ pub(crate) async fn stop_stream(State(state): State<RouterState>) -> ApiResult {
     }
 }
 
-async fn mutate_config<T, F>(state: &RouterState, f: F) -> Result<T, ApiError>
-where
-    T: Send + 'static,
-    F: FnOnce(&mut AppConfig) -> T + Send + 'static,
-{
-    let app = state.app.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut mgr = app.stream_mgr.lock().unwrap();
-        let mut out = None;
-        mgr.update_config(|cfg| out = Some(f(cfg)))?;
-        Ok::<T, anyhow::Error>(out.unwrap())
-    })
-    .await
-    .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
-}
-
-pub(crate) async fn toggle_flip_h(State(state): State<RouterState>) -> ApiResult {
-    let new_val = mutate_config(&state, |cfg| {
-        cfg.flip_h = !cfg.flip_h;
-        cfg.flip_h
-    })
-    .await?;
-    Ok(Json(
-        serde_json::json!({ "success": true, "flip_h": new_val }),
-    ))
-}
-
-pub(crate) async fn toggle_flip_v(State(state): State<RouterState>) -> ApiResult {
-    let new_val = mutate_config(&state, |cfg| {
-        cfg.flip_v = !cfg.flip_v;
-        cfg.flip_v
-    })
-    .await?;
-    Ok(Json(
-        serde_json::json!({ "success": true, "flip_v": new_val }),
-    ))
-}
-
-pub(crate) async fn set_rotation(
-    State(state): State<RouterState>,
-    Json(payload): Json<RotationPayload>,
-) -> ApiResult {
-    if let Err(e) = validate_rotation(payload.rotation) {
-        return Err(json_err(StatusCode::BAD_REQUEST, e.to_string()));
-    }
-    let rot = payload.rotation;
-    mutate_config(&state, move |cfg| {
-        cfg.rotation = rot;
-        cfg.flip_v = rot == 180;
-    })
-    .await?;
-    Ok(Json(
-        serde_json::json!({ "success": true, "rotation": rot }),
-    ))
-}
-
-pub(crate) async fn toggle_invert(State(state): State<RouterState>) -> ApiResult {
-    let new_val = mutate_config(&state, |cfg| {
-        cfg.invert = !cfg.invert;
-        cfg.invert
-    })
-    .await?;
-    Ok(Json(
-        serde_json::json!({ "success": true, "invert": new_val }),
-    ))
-}
-
-pub(crate) async fn set_facing(
-    State(state): State<RouterState>,
-    Json(payload): Json<FacingPayload>,
-) -> ApiResult {
-    if let Err(e) = validate_facing(&payload.facing) {
-        return Err(json_err(StatusCode::BAD_REQUEST, e.to_string()));
-    }
-    let facing_clone = payload.facing.clone();
-    mutate_config(&state, move |cfg| {
-        cfg.facing = payload.facing;
-        cfg.camera_id = None;
-    })
-    .await?;
-    Ok(Json(
-        serde_json::json!({ "success": true, "facing": facing_clone }),
-    ))
-}
-
-pub(crate) async fn select_camera(
-    State(state): State<RouterState>,
-    Json(payload): Json<CameraSelectPayload>,
-) -> ApiResult {
-    if let Err(e) = validate_facing(&payload.facing) {
-        return Err(json_err(StatusCode::BAD_REQUEST, e.to_string()));
-    }
-    let id = payload.id;
-    let facing = payload.facing.clone();
-    mutate_config(&state, move |cfg| {
-        cfg.camera_id = Some(payload.id);
-        cfg.facing = payload.facing;
-    })
-    .await?;
-    Ok(Json(
-        serde_json::json!({ "success": true, "camera_id": id, "facing": facing }),
-    ))
-}
-
 pub(crate) async fn get_logs(State(state): State<RouterState>) -> Json<Vec<String>> {
     let app = state.app.clone();
     let logs = tokio::task::spawn_blocking(move || {
-        let mgr = app.stream_mgr.lock().unwrap();
+        let Ok(mgr) = app.stream_mgr.lock() else {
+            return Vec::new();
+        };
         mgr.get_recent_logs(mgr.current_config().max_log_lines)
     })
     .await

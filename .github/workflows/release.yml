@@ -35,23 +35,33 @@ jobs:
       - name: Build Release Binary
         run: cargo build --release --locked
 
+      - name: Verify Tag Matches Cargo.toml Version
+        run: |
+          TAG_VER="${GITHUB_REF#refs/tags/v}"
+          CARGO_VER="$(grep '^version =' Cargo.toml | head -n1 | cut -d'"' -f2)"
+          if [[ "$TAG_VER" != "$CARGO_VER" ]]; then
+            echo "Tag v${TAG_VER} does not match Cargo.toml version ${CARGO_VER}" >&2
+            exit 1
+          fi
+
       - name: Package Release Assets
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-          ARCHIVE="phonecam-${TAG_NAME}-${{ matrix.arch }}-linux.tar.gz"
+          PKG_DIR="phonecam-${TAG_NAME}-${{ matrix.arch }}-linux"
+          ARCHIVE="${PKG_DIR}.tar.gz"
 
-          mkdir -p dist/package
-          cp target/release/phonecam dist/package/
-          cp -R assets dist/package/
-          cp -R pkgbuild dist/package/
-          cp -R scripts dist/package/
-          cp config.example.toml dist/package/
-          cp README.md dist/package/
-          cp AGENTS.md dist/package/
-          cp RELEASE.md dist/package/
-          cp LICENSE dist/package/
+          mkdir -p "dist/${PKG_DIR}"
+          cp target/release/phonecam "dist/${PKG_DIR}/"
+          cp -R assets "dist/${PKG_DIR}/"
+          cp -R pkgbuild "dist/${PKG_DIR}/"
+          cp -R scripts "dist/${PKG_DIR}/"
+          cp config.example.toml "dist/${PKG_DIR}/"
+          cp README.md "dist/${PKG_DIR}/"
+          cp AGENTS.md "dist/${PKG_DIR}/"
+          cp RELEASE.md "dist/${PKG_DIR}/"
+          cp LICENSE "dist/${PKG_DIR}/"
 
-          tar -czvf "${ARCHIVE}" -C dist/package .
+          tar -czvf "${ARCHIVE}" -C dist "${PKG_DIR}"
           sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
 
           mkdir -p artifacts

@@ -132,8 +132,17 @@ pub fn list_cameras(serial: Option<&str>) -> Result<Vec<CameraInfo>> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let combined = format!("{}\n{}", stdout, stderr);
+    let cameras = parse_scrcpy_cameras(&combined);
 
-    Ok(parse_scrcpy_cameras(&combined))
+    if !output.status.success() && cameras.is_empty() {
+        anyhow::bail!(
+            "scrcpy --list-cameras failed ({}): {}",
+            output.status,
+            combined.trim()
+        );
+    }
+
+    Ok(cameras)
 }
 
 /// Connect to Android device over Wi-Fi via ADB TCP/IP (e.g. "192.168.1.50:5555")

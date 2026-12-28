@@ -1,10 +1,31 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use super::{DESKTOP_TEMPLATE, ICON_PNG, ICON_SVG};
 use crate::util::{create_secure_temp_dir, is_valid_unix_username};
+
+pub const V4L2_HELPER_PATH: &str = "/usr/local/libexec/phonecam-v4l2-ctl";
+
+const V4L2_HELPER_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  load)
+    exec /usr/bin/modprobe v4l2loopback
+    ;;
+  unload)
+    exec /usr/bin/rmmod v4l2loopback
+    ;;
+  chmod)
+    exec /usr/bin/chmod 666 /dev/video10
+    ;;
+  *)
+    echo "Usage: phonecam-v4l2-ctl {load|unload|chmod}" >&2
+    exit 2
+    ;;
+esac
+"#;
 
 fn shell_single_quote(input: &str) -> String {
     format!("'{}'", input.replace('\'', "'\\''"))
@@ -103,20 +124,22 @@ pub(crate) fn install_system_files(bin_path: &Path, user_desktop: &Path) -> Resu
         let tmp_desktop = tmp_dir.join("phonecam.desktop");
         let tmp_svg = tmp_dir.join("phonecam.svg");
         let tmp_png = tmp_dir.join("phonecam.png");
+        let tmp_helper = tmp_dir.join("phonecam-v4l2-ctl");
         let tmp_sudoers = tmp_dir.join("phonecam-v4l2loopback.sudoers");
         let script_path = tmp_dir.join("sysinstall.sh");
 
         fs::write(&tmp_desktop, DESKTOP_TEMPLATE)?;
         fs::write(&tmp_svg, ICON_SVG)?;
         fs::write(&tmp_png, ICON_PNG)?;
+        fs::write(&tmp_helper, V4L2_HELPER_SCRIPT)?;
 
+        // Wildcard-free sudoers rules referencing only the root-owned fixed-subcommand helper.
         let sudoers_content = format!(
-            "{user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe v4l2loopback\n\
-             {user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe v4l2loopback *\n\
-             {user} ALL=(ALL) NOPASSWD: /usr/bin/modprobe -r v4l2loopback\n\
-             {user} ALL=(ALL) NOPASSWD: /usr/bin/rmmod v4l2loopback\n\
-             {user} ALL=(ALL) NOPASSWD: /usr/bin/chmod 666 /dev/video*\n",
-            user = current_user
+            "{user} ALL=(ALL) NOPASSWD: {helper} load\n\
+             {user} ALL=(ALL) NOPASSWD: {helper} unload\n\
+             {user} ALL=(ALL) NOPASSWD: {helper} chmod\n",
+            user = current_user,
+            helper = V4L2_HELPER_PATH
         );
         fs::write(&tmp_sudoers, sudoers_content)?;
 
@@ -127,21 +150,17 @@ BIN_PATH={bin_path}
 TMP_DESKTOP={tmp_desktop}
 TMP_SVG={tmp_svg}
 TMP_PNG={tmp_png}
+TMP_HELPER={tmp_helper}
 TMP_SUDOERS={tmp_sudoers}
 TARGET_USER={target_user}
 
 if [ -f "$BIN_PATH" ]; then
     install -Dm755 "$BIN_PATH" /usr/local/bin/phonecam
 fi
-if [ -f "$TMP_DESKTOP" ]; then
-    install -Dm644 "$TMP_DESKTOP" /usr/share/applications/phonecam.desktop
-fi
-if [ -f "$TMP_SVG" ]; then
-    install -Dm644 "$TMP_SVG" /usr/share/icons/hicolor/scalable/apps/phonecam.svg
-fi
-if [ -f "$TMP_PNG" ]; then
-    install -Dm644 "$TMP_PNG" /usr/share/icons/hicolor/512x512/apps/phonecam.png
-fi
+install -Dm755 -o root -g root "$TMP_HELPER" {helper_path}
+install -Dm644 "$TMP_DESKTOP" /usr/share/applications/phonecam.desktop
+install -Dm644 "$TMP_SVG" /usr/share/icons/hicolor/scalable/apps/phonecam.svg
+install -Dm644 "$TMP_PNG" /usr/share/icons/hicolor/512x512/apps/phonecam.png
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
@@ -159,14 +178,16 @@ usermod -aG video "$TARGET_USER" 2>/dev/null || true
 if command -v visudo >/dev/null 2>&1; then
     visudo -cf "$TMP_SUDOERS"
 fi
-install -Dm440 "$TMP_SUDOERS" /etc/sudoers.d/phonecam-v4l2loopback
+install -Dm440 -o root -g root "$TMP_SUDOERS" /etc/sudoers.d/phonecam-v4l2loopback
 "#,
             bin_path = shell_single_quote(&bin_path.to_string_lossy()),
             tmp_desktop = shell_single_quote(&tmp_desktop.to_string_lossy()),
             tmp_svg = shell_single_quote(&tmp_svg.to_string_lossy()),
             tmp_png = shell_single_quote(&tmp_png.to_string_lossy()),
+            tmp_helper = shell_single_quote(&tmp_helper.to_string_lossy()),
             tmp_sudoers = shell_single_quote(&tmp_sudoers.to_string_lossy()),
             target_user = shell_single_quote(&current_user),
+            helper_path = shell_single_quote(V4L2_HELPER_PATH),
         );
 
         fs::write(&script_path, sys_script)?;
@@ -175,9 +196,9 @@ install -Dm440 "$TMP_SUDOERS" /etc/sudoers.d/phonecam-v4l2loopback
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700))?;
         }
-        if crate::util::run_elevated("bash", &[&script_path.to_string_lossy()]).is_ok() {
-            let _ = fs::remove_file(user_desktop);
-        }
+        crate::util::run_elevated("bash", &[&script_path.to_string_lossy()])
+            .context("System installation elevation failed")?;
+        let _ = fs::remove_file(user_desktop);
         Ok(())
     })();
 
@@ -187,10 +208,12 @@ install -Dm440 "$TMP_SUDOERS" /etc/sudoers.d/phonecam-v4l2loopback
 
 pub(crate) fn uninstall_system_files() -> Result<()> {
     let tmp_dir = create_secure_temp_dir("phonecam_sysuninstall")?;
-    let script_path = tmp_dir.join("sysuninstall.sh");
-    let sys_script = r#"#!/usr/bin/env bash
+    let result = (|| -> Result<()> {
+        let script_path = tmp_dir.join("sysuninstall.sh");
+        let sys_script = format!(
+            r#"#!/usr/bin/env bash
 set -euo pipefail
-rm -f /usr/local/bin/phonecam /usr/bin/phonecam
+rm -f /usr/local/bin/phonecam /usr/bin/phonecam {helper}
 rm -rf /usr/local/share/phonecam /usr/share/phonecam
 rm -f /usr/share/applications/phonecam.desktop
 rm -f /usr/share/icons/hicolor/scalable/apps/phonecam.svg
@@ -198,15 +221,19 @@ rm -f /usr/share/icons/hicolor/512x512/apps/phonecam.png
 rm -f /etc/sudoers.d/phonecam-v4l2loopback
 update-desktop-database /usr/share/applications 2>/dev/null || true
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
-"#;
-    if fs::write(&script_path, sys_script).is_ok() {
+"#,
+            helper = shell_single_quote(V4L2_HELPER_PATH)
+        );
+        fs::write(&script_path, sys_script)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700));
+            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700))?;
         }
-        let _ = crate::util::run_elevated("bash", &[&script_path.to_string_lossy()]);
-    }
+        crate::util::run_elevated("bash", &[&script_path.to_string_lossy()])
+            .context("System uninstallation elevation failed")?;
+        Ok(())
+    })();
     let _ = fs::remove_dir_all(&tmp_dir);
-    Ok(())
+    result
 }

@@ -1,10 +1,11 @@
+mod control_handlers;
 mod handlers;
 mod wifi_handlers;
 
 use axum::{
     Json, Router,
-    extract::{Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    extract::{DefaultBodyLimit, Request, State},
+    http::{HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -12,10 +13,13 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tower_http::cors::{Any, CorsLayer};
+use tower_http::trace::TraceLayer;
 
 use crate::adb::{CameraInfo, DeviceInfo};
 use crate::config::{AppConfig, BuildInfo, DEFAULT_AUTH_HEADER};
 use crate::pipeline::StreamManager;
+
+const MAX_BODY_BYTES: usize = 64 * 1024;
 
 pub struct AppState {
     pub stream_mgr: Mutex<StreamManager>,
@@ -45,6 +49,25 @@ pub struct StatusResponse {
     pub v4l2_device_present: bool,
     pub accent_color: String,
     pub build: BuildInfo,
+}
+
+/// Safe HTTP DTO for `POST /api/start`: allows ONLY camera/stream parameters.
+/// Infrastructure fields (`log_file`, `max_log_lines`, `video_nr`, `card_label`, `bind_host`,
+/// `port`, `api_token`, `auth_header`, `cors_allowed_origins`) are immutable from HTTP.
+#[derive(Debug, Deserialize, Default)]
+pub struct StartStreamPayload {
+    pub facing: Option<String>,
+    pub camera_id: Option<u32>,
+    pub resolution: Option<String>,
+    pub camera_ar: Option<String>,
+    pub crop: Option<String>,
+    pub fps: Option<u32>,
+    pub flip_h: Option<bool>,
+    pub flip_v: Option<bool>,
+    pub rotation: Option<u32>,
+    pub invert: Option<bool>,
+    pub preview: Option<bool>,
+    pub torch: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -84,6 +107,18 @@ pub struct EnableTcpipPayload {
     pub port: Option<u16>,
 }
 
+/// Constant-time byte slice comparison to prevent timing side-channels on API tokens.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Build an optional CORS layer from explicit configuration.
 /// Empty `allowed_origins` means NO permissive CORS header is emitted (strict default).
 pub fn build_cors_layer(allowed_origins: &[String], auth_header: &str) -> Option<CorsLayer> {
@@ -98,7 +133,7 @@ pub fn build_cors_layer(allowed_origins: &[String], auth_header: &str) -> Option
 
     let methods = [Method::GET, Method::POST, Method::OPTIONS];
     let mut headers = vec![header::CONTENT_TYPE, header::AUTHORIZATION];
-    if let Ok(custom_hdr) = header::HeaderName::from_bytes(auth_header.trim().as_bytes())
+    if let Ok(custom_hdr) = HeaderName::from_bytes(auth_header.trim().as_bytes())
         && !headers.contains(&custom_hdr)
     {
         headers.push(custom_hdr);
@@ -174,12 +209,13 @@ pub fn create_router_with_auth(
         .route("/api/status", get(handlers::get_status))
         .route("/api/start", post(handlers::start_stream))
         .route("/api/stop", post(handlers::stop_stream))
-        .route("/api/toggle-flip-h", post(handlers::toggle_flip_h))
-        .route("/api/toggle-flip-v", post(handlers::toggle_flip_v))
-        .route("/api/set-rotation", post(handlers::set_rotation))
-        .route("/api/toggle-invert", post(handlers::toggle_invert))
-        .route("/api/set-facing", post(handlers::set_facing))
-        .route("/api/select-camera", post(handlers::select_camera))
+        .route("/api/toggle-flip-h", post(control_handlers::toggle_flip_h))
+        .route("/api/toggle-flip-v", post(control_handlers::toggle_flip_v))
+        .route("/api/toggle-torch", post(control_handlers::toggle_torch))
+        .route("/api/set-rotation", post(control_handlers::set_rotation))
+        .route("/api/toggle-invert", post(control_handlers::toggle_invert))
+        .route("/api/set-facing", post(control_handlers::set_facing))
+        .route("/api/select-camera", post(control_handlers::select_camera))
         .route(
             "/api/connect-wifi",
             post(wifi_handlers::connect_wifi_endpoint),
@@ -202,6 +238,9 @@ pub fn create_router_with_auth(
         .route("/healthz", get(handlers::healthz))
         .route("/version", get(handlers::version_endpoint))
         .merge(api_routes)
+        .layer(middleware::from_fn(attach_request_id))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(TraceLayer::new_for_http())
         .with_state(router_state);
 
     if let Some(cors) = build_cors_layer(cors_allowed_origins, &effective_header) {
@@ -209,6 +248,24 @@ pub fn create_router_with_auth(
     }
 
     router
+}
+
+async fn attach_request_id(req: Request, next: Next) -> Response {
+    let req_id = req
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty() && s.len() <= 64)
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::util::generate_random_hex(8));
+
+    let mut response = next.run(req).await;
+    if let Ok(val) = HeaderValue::from_str(&req_id) {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static("x-request-id"), val);
+    }
+    response
 }
 
 async fn require_api_token(State(state): State<RouterState>, req: Request, next: Next) -> Response {
@@ -220,7 +277,10 @@ async fn require_api_token(State(state): State<RouterState>, req: Request, next:
             .map(str::trim);
 
         let provided = header_val.map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
-        if provided != Some(expected.as_str()) {
+        let matches = provided
+            .map(|p| constant_time_eq(p.as_bytes(), expected.as_bytes()))
+            .unwrap_or(false);
+        if !matches {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({

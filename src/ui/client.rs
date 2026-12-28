@@ -1,5 +1,6 @@
+use gtk4::glib;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use crate::config::{DEFAULT_AUTH_HEADER, DEFAULT_BIND_HOST, DEFAULT_HTTP_TIMEOUT_MS};
@@ -54,12 +55,35 @@ impl LocalApiClient {
         )
     }
 
-    fn socket_addr(&self) -> SocketAddr {
-        let ip = self
-            .host
-            .parse::<IpAddr>()
-            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        SocketAddr::new(ip, self.port)
+    fn connect(&self) -> Result<TcpStream, String> {
+        let timeout = Duration::from_millis(self.timeout_ms);
+        let addrs: Vec<SocketAddr> = if let Ok(ip) = self.host.parse::<IpAddr>() {
+            vec![SocketAddr::new(ip, self.port)]
+        } else {
+            (self.host.as_str(), self.port)
+                .to_socket_addrs()
+                .map(|it| it.collect())
+                .unwrap_or_else(|_| {
+                    vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port)]
+                })
+        };
+
+        let mut last_err = "No resolved socket address".to_string();
+        for addr in addrs {
+            match TcpStream::connect_timeout(&addr, timeout) {
+                Ok(stream) => {
+                    stream
+                        .set_read_timeout(Some(timeout))
+                        .map_err(|e| e.to_string())?;
+                    stream
+                        .set_write_timeout(Some(timeout))
+                        .map_err(|e| e.to_string())?;
+                    return Ok(stream);
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(last_err)
     }
 
     fn auth_header(&self) -> String {
@@ -76,16 +100,7 @@ impl LocalApiClient {
     }
 
     pub fn get(&self, path: &str) -> Result<serde_json::Value, String> {
-        let timeout = Duration::from_millis(self.timeout_ms);
-        let mut stream =
-            TcpStream::connect_timeout(&self.socket_addr(), timeout).map_err(|e| e.to_string())?;
-        stream
-            .set_read_timeout(Some(timeout))
-            .map_err(|e| e.to_string())?;
-        stream
-            .set_write_timeout(Some(timeout))
-            .map_err(|e| e.to_string())?;
-
+        let mut stream = self.connect()?;
         let req = format!(
             "GET {path} HTTP/1.1\r\nHost: {}:{}\r\n{}Connection: close\r\n\r\n",
             self.host,
@@ -109,16 +124,7 @@ impl LocalApiClient {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
-        let timeout = Duration::from_millis(self.timeout_ms);
-        let mut stream =
-            TcpStream::connect_timeout(&self.socket_addr(), timeout).map_err(|e| e.to_string())?;
-        stream
-            .set_read_timeout(Some(timeout))
-            .map_err(|e| e.to_string())?;
-        stream
-            .set_write_timeout(Some(timeout))
-            .map_err(|e| e.to_string())?;
-
+        let mut stream = self.connect()?;
         let body_str = body.map(|b| b.to_string()).unwrap_or_default();
         let req = format!(
             "POST {path} HTTP/1.1\r\nHost: {}:{}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -138,6 +144,32 @@ impl LocalApiClient {
             .map_err(|e| e.to_string())?;
 
         parse_http_response(&resp)
+    }
+
+    /// Execute a POST request on a background thread and deliver the result on the GTK main loop.
+    pub fn post_async<F>(&self, path: &str, body: Option<serde_json::Value>, on_done: F)
+    where
+        F: FnOnce(Result<serde_json::Value, String>) + 'static,
+    {
+        let client = self.clone();
+        let path_owned = path.to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = client.post(&path_owned, body.as_ref());
+            let _ = tx.send(res);
+        });
+
+        let mut cb_opt = Some(on_done);
+        glib::timeout_add_local(Duration::from_millis(20), move || match rx.try_recv() {
+            Ok(res) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(res);
+                }
+                glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+        });
     }
 }
 

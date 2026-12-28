@@ -81,7 +81,7 @@ impl Default for UserStateConfig {
     fn default() -> Self {
         Self {
             last_ip: default_last_ip(),
-            saved_ips: vec![default_last_ip()],
+            saved_ips: Vec::new(),
             facing: default_facing(),
             camera_id: None,
             resolution: default_resolution(),

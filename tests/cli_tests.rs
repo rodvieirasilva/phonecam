@@ -10,10 +10,10 @@ fn test_cli_defaults() {
     assert!(!cli.detach);
     assert!(!cli.status);
     assert!(!cli.list_cameras);
-    assert_eq!(cli.facing, "back");
+    assert_eq!(cli.facing, None);
     assert_eq!(cli.camera_id, None);
-    assert_eq!(cli.res, "1920x1080");
-    assert_eq!(cli.fps, 30);
+    assert_eq!(cli.res, None);
+    assert_eq!(cli.fps, None);
     assert_eq!(cli.camera_ar, None);
     assert_eq!(cli.crop, None);
     assert!(!cli.mirror);
@@ -22,8 +22,31 @@ fn test_cli_defaults() {
     assert!(!cli.preview);
     assert!(!cli.torch);
     assert!(!cli.auto_start);
-    assert_eq!(cli.video_nr, 10);
-    assert_eq!(cli.port, 41789);
+    assert_eq!(cli.video_nr, None);
+    assert_eq!(cli.port, None);
+
+    // Verify config.toml takes effect when CLI flags are omitted, and CLI overrides config.toml
+    let user_cfg = phonecam::config::UserStateConfig {
+        facing: "front".to_string(),
+        resolution: "1280x720".to_string(),
+        video_nr: 14,
+        port: 42000,
+        rotation: 90,
+        ..Default::default()
+    };
+    let resolved = phonecam::config::build_runtime_config(&cli, &user_cfg);
+    assert_eq!(resolved.facing, "front");
+    assert_eq!(resolved.resolution, "1280x720");
+    assert_eq!(resolved.video_nr, 14);
+    assert_eq!(resolved.port, 42000);
+    assert_eq!(resolved.rotation, 90);
+
+    let cli_override =
+        Cli::try_parse_from(["phonecam", "--facing", "back", "--port", "43000"]).unwrap();
+    let overridden = phonecam::config::build_runtime_config(&cli_override, &user_cfg);
+    assert_eq!(overridden.facing, "back");
+    assert_eq!(overridden.port, 43000);
+    assert_eq!(overridden.video_nr, 14);
 }
 
 #[test]
@@ -58,10 +81,10 @@ fn test_cli_flags() {
     let cli = Cli::try_parse_from(args).unwrap();
     assert!(cli.tui);
     assert!(cli.auto_start);
-    assert_eq!(cli.facing, "front");
+    assert_eq!(cli.facing.as_deref(), Some("front"));
     assert_eq!(cli.camera_id, Some(1));
-    assert_eq!(cli.res, "1280x720");
-    assert_eq!(cli.fps, 60);
+    assert_eq!(cli.res.as_deref(), Some("1280x720"));
+    assert_eq!(cli.fps, Some(60));
     assert_eq!(cli.camera_ar, Some("16:9".to_string()));
     assert_eq!(cli.crop, Some("1280:720:0:0".to_string()));
     assert!(cli.mirror);
@@ -69,8 +92,8 @@ fn test_cli_flags() {
     assert!(cli.invert);
     assert!(cli.preview);
     assert!(cli.torch);
-    assert_eq!(cli.video_nr, 12);
-    assert_eq!(cli.port, 45000);
+    assert_eq!(cli.video_nr, Some(12));
+    assert_eq!(cli.port, Some(45000));
 }
 
 #[test]

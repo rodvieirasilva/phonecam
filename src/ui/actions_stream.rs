@@ -108,20 +108,22 @@ pub fn wire_stream_and_preview_actions(
             .as_deref()
             .and_then(|s| s.parse::<u32>().ok());
 
-        let mut payload_cfg = base_cfg.clone();
-        payload_cfg.facing = facing.to_string();
-        payload_cfg.camera_id = camera_id;
-        payload_cfg.resolution = resolution.to_string();
-        payload_cfg.camera_ar = camera_ar.map(str::to_string);
-        payload_cfg.crop = crop.map(str::to_string);
-        payload_cfg.flip_h = flip_h;
-        payload_cfg.flip_v = rotation == 180;
-        payload_cfg.rotation = rotation;
-        payload_cfg.invert = invert;
-        payload_cfg.torch = torch;
-        payload_cfg.preview = false;
+        // Send only camera/stream fields matching StartStreamPayload DTO
+        let payload = serde_json::json!({
+            "facing": facing,
+            "camera_id": camera_id,
+            "resolution": resolution,
+            "camera_ar": camera_ar,
+            "crop": crop,
+            "fps": base_cfg.fps,
+            "flip_h": flip_h,
+            "flip_v": rotation == 180,
+            "rotation": rotation,
+            "invert": invert,
+            "preview": false,
+            "torch": torch,
+        });
 
-        let payload = serde_json::to_value(&payload_cfg).unwrap_or_default();
         match client.post("/api/start", Some(&payload)) {
             Ok(_) => {
                 is_streaming.store(true, Ordering::SeqCst);
@@ -132,11 +134,12 @@ pub fn wire_stream_and_preview_actions(
                 if let Some(s_row) = stream_row_weak.upgrade() {
                     s_row.set_title("STREAM START FAILED");
                 }
+                let escaped = glib::markup_escape_text(&err);
                 if let Some(row) = logs_row_weak.upgrade() {
-                    row.set_subtitle(&glib::markup_escape_text(&err));
+                    row.set_subtitle(&escaped);
                 }
                 if let Some(st_row) = wifi_status_weak.upgrade() {
-                    st_row.set_subtitle(&glib::markup_escape_text(&err));
+                    st_row.set_subtitle(&escaped);
                 }
             }
         }
@@ -164,10 +167,13 @@ pub fn wire_stream_and_preview_actions(
             start_stop_handler();
             let pc_ref = pc.clone();
             let dev_clone = preview_dev_path.clone();
+            let streaming_ref = is_streaming_state.clone();
             glib::timeout_add_local_once(
                 std::time::Duration::from_millis(startup_wait_ms),
                 move || {
-                    *pc_ref.borrow_mut() = spawn_preview_viewer(&dev_clone);
+                    if streaming_ref.load(Ordering::SeqCst) {
+                        *pc_ref.borrow_mut() = spawn_preview_viewer(&dev_clone);
+                    }
                 },
             );
         }

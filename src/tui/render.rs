@@ -51,7 +51,8 @@ pub fn format_dashboard_with_state(
     let border_bot = format!("╚{}╝", "═".repeat(CONTENT_WIDTH + 2));
 
     let version = env!("CARGO_PKG_VERSION");
-    let raw_title = format!("PHONECAM VIRTUAL WEBCAM v{version}");
+    let sha = env!("PHONECAM_GIT_SHA");
+    let raw_title = format!("PHONECAM VIRTUAL WEBCAM v{version} ({sha})");
     let title = if raw_title.chars().count() > CONTENT_WIDTH {
         raw_title.chars().take(CONTENT_WIDTH).collect::<String>()
     } else {

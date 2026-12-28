@@ -70,6 +70,7 @@ pub fn make_dynamic_ui_updater(ui: &UiWidgets) -> DynamicUiUpdater {
 
         let is_wifi = dev_status == "Connected" && (serial.contains(':') || serial.contains('.'));
         let is_usb = dev_status == "Connected" && !is_wifi;
+        let safe_serial = glib::markup_escape_text(serial);
 
         if let (Some(btn_conn), Some(btn_tcp), Some(entry), Some(status_row)) = (
             btn_wifi_conn_weak.upgrade(),
@@ -89,7 +90,7 @@ pub fn make_dynamic_ui_updater(ui: &UiWidgets) -> DynamicUiUpdater {
                 btn_tcp.set_sensitive(false);
                 entry.set_sensitive(true);
                 status_row.set_title("● WI-FI CONNECTED");
-                status_row.set_subtitle(&format!("Connected wirelessly via ADB ({serial})"));
+                status_row.set_subtitle(&format!("Connected wirelessly via ADB ({safe_serial})"));
             } else if is_usb {
                 btn_conn.set_label("Connect Wi-Fi");
                 btn_conn.remove_css_class("destructive-action");
@@ -99,7 +100,7 @@ pub fn make_dynamic_ui_updater(ui: &UiWidgets) -> DynamicUiUpdater {
                 entry.set_sensitive(true);
                 status_row.set_title("USB LINK ACTIVE");
                 status_row.set_subtitle(&format!(
-                    "USB connected ({serial}). Click 'Enable USB TCP/IP' to prepare wireless mode."
+                    "USB connected ({safe_serial}). Click 'Enable USB TCP/IP' to prepare wireless mode."
                 ));
             } else if dev_status == "Unauthorized" {
                 btn_conn.set_label("Connect Wi-Fi");
@@ -109,7 +110,7 @@ pub fn make_dynamic_ui_updater(ui: &UiWidgets) -> DynamicUiUpdater {
                 btn_conn.set_sensitive(false);
                 entry.set_sensitive(false);
                 status_row.set_title("DEVICE UNAUTHORIZED");
-                status_row.set_subtitle("Unlock phone & tap 'Allow' for USB debugging.");
+                status_row.set_subtitle("Unlock phone &amp; tap 'Allow' for USB debugging.");
             } else {
                 btn_conn.set_label("Connect Wi-Fi");
                 btn_conn.remove_css_class("destructive-action");
@@ -153,30 +154,42 @@ pub fn make_async_poller(
                         .map(|m| m.n_items())
                         .unwrap_or(0);
                     if current_count != cams.len() as u32 + 1 {
+                        let saved_cam_id = user_cfg.borrow().camera_id.clone();
                         let mut items = vec!["Default Camera".to_string()];
-                        for c in cams {
+                        let mut target_idx: u32 = 0;
+                        for (idx, c) in cams.iter().enumerate() {
                             let cid = c["id"].as_u64().unwrap_or(0);
                             let facing = c["facing"].as_str().unwrap_or("");
                             let res = c["resolution"].as_str().unwrap_or("");
+                            if saved_cam_id.as_deref() == Some(&cid.to_string()) {
+                                target_idx = idx as u32 + 1;
+                            }
                             items.push(format!("Camera {cid} ({facing}, {res})"));
                         }
                         let refs: Vec<&str> = items.iter().map(|s| s.as_str()).collect();
+                        // Guard with is_updating so set_model doesn't wipe saved camera_id
+                        is_updating.store(true, Ordering::SeqCst);
                         combo.set_model(Some(&gtk4::StringList::new(&refs)));
+                        combo.set_selected(target_idx);
+                        is_updating.store(false, Ordering::SeqCst);
                     }
                 }
 
                 if let (Some(row), Some(dev)) = (dev_row_weak.upgrade(), st.get("device")) {
                     let status = dev["status"].as_str().unwrap_or("NotFound");
-                    let brand = dev["brand"].as_str().unwrap_or("");
-                    let model = dev["model"].as_str().unwrap_or("");
+                    let brand = glib::markup_escape_text(
+                        &dev["brand"].as_str().unwrap_or("").to_uppercase(),
+                    );
+                    let model = glib::markup_escape_text(dev["model"].as_str().unwrap_or(""));
                     let serial = dev["serial"].as_str().unwrap_or("");
+                    let safe_serial = glib::markup_escape_text(serial);
 
                     if status == "Connected" {
-                        row.set_title(&format!("{} {}", brand.to_uppercase(), model));
+                        row.set_title(&format!("{brand} {model}"));
                         if serial.contains(':') || serial.contains('.') {
-                            row.set_subtitle(&format!("● Connected via Wi-Fi ({serial})"));
+                            row.set_subtitle(&format!("● Connected via Wi-Fi ({safe_serial})"));
                         } else {
-                            row.set_subtitle(&format!("● Connected via USB ({serial})"));
+                            row.set_subtitle(&format!("● Connected via USB ({safe_serial})"));
                         }
                         if !serial.is_empty()
                             && user_cfg.borrow().last_device_serial.as_deref() != Some(serial)

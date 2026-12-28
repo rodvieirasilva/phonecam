@@ -63,23 +63,29 @@ phonecam/
 │   └── capture-screenshot.sh # Pixel-perfect Wayland screenshot utility
 ├── src/
 │   ├── main.rs               # Entry point, mode dispatcher
-│   ├── cli.rs                # CLI argument parser (Clap)
-│   ├── config.rs             # Configuration models, scrcpy flag generators
-│   ├── installer.rs          # Native user & system installer (SoundThis pattern)
+│   ├── commands.rs           # One-shot CLI handlers & logging setup
+│   ├── cli.rs                # CLI argument parser (Clap with Option overrides)
+│   ├── config/               # Config models, validation, runtime precedence, user state
+│   ├── installer/            # Native user & system installer with root helper & visudo check
 │   ├── instance.rs           # Single-instance mutual exclusion lock (flock)
-│   ├── adb.rs                # ADB device detection, status polling, battery
-│   ├── v4l2.rs               # Kernel module setup, permissions, teardown
-│   ├── pipeline.rs           # scrcpy/ffmpeg stream lifecycle, filters, PIDs
-│   ├── server.rs             # Internal HTTP REST IPC for frontend
-│   ├── tui.rs                # Crossterm terminal UI with any-key auto-detach
-│   ├── ui/                   # Unified native GTK4 / Libadwaita desktop UI module
+│   ├── adb/                  # ADB device detection, parsing, Wi-Fi & camera enumeration
+│   ├── v4l2.rs               # Kernel module setup, permissions, non-destructive teardown
+│   ├── pipeline/             # scrcpy/ffmpeg stream lifecycle, args, standby recovery
+│   ├── server/               # Local Axum HTTP REST IPC with configurable CORS & Auth
+│   ├── tui/                  # Crossterm terminal UI with any-key auto-detach & resize guard
+│   ├── ui/                   # Native GTK4 / Libadwaita desktop UI modules
 │   │   ├── mod.rs            # Desktop UI entry points
 │   │   ├── theme.rs          # Omarchy palette loading, CSS rendering & inotify watcher
-│   │   ├── client.rs         # Local REST IPC client with Bearer auth & HTTP status parsing
-│   │   ├── widgets.rs        # GTK4 / Libadwaita widget tree construction & testIDs
-│   │   ├── gtk_app.rs        # Event wiring, non-blocking async polling & lifecycle
+│   │   ├── client.rs         # Local REST IPC client with custom auth header & async POST
+│   │   ├── widgets.rs        # Primary GTK4 / Libadwaita window, stream & device groups
+│   │   ├── widgets_camera.rs # Camera, geometry, transform & build-info widget groups
+│   │   ├── state.rs          # Dynamic UI state updates & non-blocking background polling
+│   │   ├── actions.rs        # Settings, camera lens & facing signal wiring
+│   │   ├── actions_stream.rs # Start/stop stream & preview signal wiring
+│   │   ├── actions_wifi.rs   # Non-blocking wireless ADB pairing signal wiring
+│   │   ├── gtk_app.rs        # Application lifecycle, shortcuts & widget lookup
 │   │   └── theme.css         # GTK4 / Libadwaita Omarchy theme template
-│   └── util.rs               # XDG paths, atomic writes, privilege escalation & theming
+│   └── util.rs               # XDG paths, atomic writes, secure temp dirs & elevation
 ├── tests/
 │   ├── adb_tests.rs          # ADB device & camera parsing tests
 │   ├── cli_tests.rs          # CLI flag & parser tests
@@ -117,7 +123,7 @@ phonecam/
 - **Error Handling**: Use `anyhow::Result` for application-level logic with descriptive `.context(...)`. Use `thiserror` for typed errors when programmatic branching is required.
 - **Async Runtime**: `tokio` for background tasks, HTTP server, and IPC.
 - **Terminal Handling**: `crossterm` in raw mode with `event::poll` and `event::read` for non-blocking key detection.
-- **Process Management**: Store `std::process::Child` handles and ensure both stdout/stderr are logged to `/tmp/phonecam.log` or piped to filters.
+- **Process Management**: Store `std::process::Child` handles and log subprocess output to `${XDG_STATE_HOME:-~/.local/state}/phonecam/phonecam.log` (overridable via `--log-file` / `PHONECAM_LOG_FILE`).
 
 ### 4.2 Native GTK4 / Libadwaita Guidelines
 - Built with `gtk4` and `libadwaita` (`adw`).
@@ -180,7 +186,7 @@ mise run test:perf    # or: ./tests/test-perf-e2e.sh
 # Run terminal TUI dashboard PTY & keypress E2E suite
 mise run test:tui     # or: ./tests/test-tui-e2e.sh
 
-# Run Qt Quick UI click simulation & testID suite (offscreen)
+# Run native GTK4 UI click simulation & testID suite (under xvfb-run when headless)
 mise run test:ui      # or: ./tests/test-ui.sh
 
 # Run headless browser (Brave / Chromium) WebRTC camera capture E2E suite

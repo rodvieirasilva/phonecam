@@ -8,9 +8,9 @@ use std::path::PathBuf;
 pub use runtime::build_runtime_config;
 pub use user_state::UserStateConfig;
 pub use validation::{
-    parse_cors_origins_csv, resolve_api_token_value, validate_auth_header, validate_bind_host,
-    validate_camera_ar, validate_card_label, validate_crop, validate_facing, validate_resolution,
-    validate_rotation, validate_wifi_address,
+    parse_cors_origins_csv, resolve_api_token_value, validate_api_token, validate_auth_header,
+    validate_bind_host, validate_camera_ar, validate_card_label, validate_crop, validate_facing,
+    validate_resolution, validate_rotation, validate_wifi_address,
 };
 
 pub const DEFAULT_VIDEO_NR: u32 = 10;
@@ -24,7 +24,7 @@ pub const DEFAULT_ADB_TCPIP_PORT: u16 = 5555;
 pub const DEFAULT_V4L2_MAX_BUFFERS: u32 = 2;
 pub const DEFAULT_HEALTH_INTERVAL_MS: u64 = 1000;
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 1500;
-pub const DEFAULT_HTTP_TIMEOUT_MS: u64 = 1500;
+pub const DEFAULT_HTTP_TIMEOUT_MS: u64 = 8000;
 pub const DEFAULT_STARTUP_WAIT_MS: u64 = 800;
 pub const DEFAULT_WIFI_SETTLE_MS: u64 = 600;
 pub const DEFAULT_MAX_LOG_LINES: usize = 60;
@@ -116,7 +116,7 @@ pub(crate) fn default_auth_header() -> String {
     DEFAULT_AUTH_HEADER.to_string()
 }
 pub(crate) fn default_last_ip() -> String {
-    format!("192.168.1.50:{DEFAULT_ADB_TCPIP_PORT}")
+    String::new()
 }
 pub(crate) fn default_facing() -> String {
     DEFAULT_FACING.to_string()
@@ -184,7 +184,7 @@ pub struct AppConfig {
     pub log_file: Option<String>,
     #[serde(default)]
     pub auto_start: bool,
-    #[serde(default = "default_api_token_mode")]
+    #[serde(skip_serializing, default = "default_api_token_mode")]
     pub api_token: String,
     #[serde(default = "default_auth_header")]
     pub auth_header: String,

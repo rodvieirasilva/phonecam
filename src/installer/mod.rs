@@ -1,5 +1,7 @@
 mod system;
 
+pub use system::V4L2_HELPER_PATH;
+
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};

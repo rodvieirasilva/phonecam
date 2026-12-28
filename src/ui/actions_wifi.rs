@@ -1,4 +1,5 @@
 use adw::prelude::*;
+use gtk4::glib;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -27,18 +28,25 @@ pub fn wire_wifi_actions(
         ) else {
             return;
         };
+
         if btn.label().as_deref() == Some("Disconnect Wi-Fi") {
             btn.set_sensitive(false);
             status_row.set_subtitle("Disconnecting wireless ADB...");
-            let _ = client_wifi.post("/api/disconnect-wifi", None);
-            status_row.set_title("WI-FI DISCONNECTED");
-            status_row.set_subtitle("Wireless link disconnected.");
-            btn.set_label("Connect Wi-Fi");
-            btn.remove_css_class("destructive-action");
-            btn.add_css_class("suggested-action");
-            btn.set_sensitive(true);
+            let status_cb = wifi_status_weak.clone();
+            let btn_cb = btn_wifi_weak.clone();
+            client_wifi.post_async("/api/disconnect-wifi", None, move |_| {
+                if let (Some(sr), Some(b)) = (status_cb.upgrade(), btn_cb.upgrade()) {
+                    sr.set_title("WI-FI DISCONNECTED");
+                    sr.set_subtitle("Wireless link disconnected.");
+                    b.set_label("Connect Wi-Fi");
+                    b.remove_css_class("destructive-action");
+                    b.add_css_class("suggested-action");
+                    b.set_sensitive(true);
+                }
+            });
             return;
         }
+
         let addr = entry.text().trim().to_string();
         if addr.is_empty() {
             status_row.set_subtitle(&format!(
@@ -46,8 +54,11 @@ pub fn wire_wifi_actions(
             ));
             return;
         }
+
         btn.set_sensitive(false);
-        status_row.set_subtitle(&format!("Connecting to {addr}..."));
+        status_row.set_subtitle(&glib::markup_escape_text(&format!(
+            "Connecting to {addr}..."
+        )));
         let full_addr = if addr.contains(':') {
             addr
         } else {
@@ -55,26 +66,38 @@ pub fn wire_wifi_actions(
         };
         ucfg_wifi.borrow_mut().remember_ip(&full_addr);
         let _ = ucfg_wifi.borrow().save();
-        match client_wifi.post(
+
+        let status_cb = wifi_status_weak.clone();
+        let btn_cb = btn_wifi_weak.clone();
+        client_wifi.post_async(
             "/api/connect-wifi",
-            Some(&serde_json::json!({ "address": full_addr })),
-        ) {
-            Ok(val) => {
-                status_row.set_title("● WI-FI CONNECTED");
-                status_row.set_subtitle(val["message"].as_str().unwrap_or("Connected"));
-                btn.set_label("Disconnect Wi-Fi");
-                btn.remove_css_class("suggested-action");
-                btn.add_css_class("destructive-action");
-            }
-            Err(e) => {
-                status_row.set_title("WI-FI DISCONNECTED");
-                status_row.set_subtitle(&format!("Connection failed: {e}"));
-                btn.set_label("Connect Wi-Fi");
-                btn.remove_css_class("destructive-action");
-                btn.add_css_class("suggested-action");
-            }
-        }
-        btn.set_sensitive(true);
+            Some(serde_json::json!({ "address": full_addr })),
+            move |res| {
+                let (Some(sr), Some(b)) = (status_cb.upgrade(), btn_cb.upgrade()) else {
+                    return;
+                };
+                match res {
+                    Ok(val) => {
+                        sr.set_title("● WI-FI CONNECTED");
+                        let msg = val["message"].as_str().unwrap_or("Connected");
+                        sr.set_subtitle(&glib::markup_escape_text(msg));
+                        b.set_label("Disconnect Wi-Fi");
+                        b.remove_css_class("suggested-action");
+                        b.add_css_class("destructive-action");
+                    }
+                    Err(e) => {
+                        sr.set_title("WI-FI DISCONNECTED");
+                        sr.set_subtitle(&glib::markup_escape_text(&format!(
+                            "Connection failed: {e}"
+                        )));
+                        b.set_label("Connect Wi-Fi");
+                        b.remove_css_class("destructive-action");
+                        b.add_css_class("suggested-action");
+                    }
+                }
+                b.set_sensitive(true);
+            },
+        );
     });
 
     let wifi_status_tcpip = ui.wifi_status_row.downgrade();
@@ -82,18 +105,28 @@ pub fn wire_wifi_actions(
     ui.btn_wifi_tcpip.connect_clicked(move |_| {
         if let Some(status_row) = wifi_status_tcpip.upgrade() {
             status_row.set_subtitle(&format!("Enabling TCP/IP mode on port {default_tcpip}..."));
-            match client_tcpip.post(
+            let status_cb = wifi_status_tcpip.clone();
+            client_tcpip.post_async(
                 "/api/enable-tcpip",
-                Some(&serde_json::json!({ "port": default_tcpip })),
-            ) {
-                Ok(val) => {
-                    let msg = val["message"].as_str().unwrap_or("TCP/IP enabled");
-                    status_row.set_subtitle(&format!("{msg}. You can now unplug USB!"));
-                }
-                Err(e) => {
-                    status_row.set_subtitle(&format!("Failed: {e}. Is phone plugged via USB?"));
-                }
-            }
+                Some(serde_json::json!({ "port": default_tcpip })),
+                move |res| {
+                    if let Some(sr) = status_cb.upgrade() {
+                        match res {
+                            Ok(val) => {
+                                let msg = val["message"].as_str().unwrap_or("TCP/IP enabled");
+                                sr.set_subtitle(&glib::markup_escape_text(&format!(
+                                    "{msg}. You can now unplug USB!"
+                                )));
+                            }
+                            Err(e) => {
+                                sr.set_subtitle(&glib::markup_escape_text(&format!(
+                                    "Failed: {e}. Is phone plugged via USB?"
+                                )));
+                            }
+                        }
+                    }
+                },
+            );
         }
     });
 

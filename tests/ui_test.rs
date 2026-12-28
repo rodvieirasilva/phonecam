@@ -90,7 +90,15 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
             post(|| async { axum::Json(serde_json::json!({ "success": true })) }),
         )
         .route(
+            "/api/toggle-torch",
+            post(|| async { axum::Json(serde_json::json!({ "success": true })) }),
+        )
+        .route(
             "/api/set-facing",
+            post(|| async { axum::Json(serde_json::json!({ "success": true })) }),
+        )
+        .route(
+            "/api/select-camera",
             post(|| async { axum::Json(serde_json::json!({ "success": true })) }),
         )
         .route(

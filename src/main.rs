@@ -5,6 +5,7 @@ use phonecam::{
     commands::{build_runtime_config, handle_one_shot, init_logging},
     config::{AppConfig, UserStateConfig},
     pipeline::StreamManager,
+    pipeline::recovery::probe_device_ready_for_reconnect,
     server::{AppState, create_router_with_auth},
     tui,
 };
@@ -17,7 +18,8 @@ use tracing::info;
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let user_cfg = UserStateConfig::load();
-    init_logging(cli.log_level.as_deref(), &user_cfg);
+    let is_tui = cli.tui && !cli.gui;
+    init_logging(cli.log_level.as_deref(), &user_cfg, is_tui);
 
     if handle_one_shot(&cli, &user_cfg)? {
         return Ok(());
@@ -28,7 +30,6 @@ async fn main() -> Result<()> {
         .validate()
         .context("Invalid PhoneCam configuration")?;
 
-    // Exclusive persistent modes: TUI, headless stream, or desktop GUI
     let _instance_lock = match phonecam::instance::SingleInstanceLock::acquire() {
         Ok(lock) => lock,
         Err(e) => {
@@ -42,8 +43,10 @@ async fn main() -> Result<()> {
         }
     };
 
-    if cli.tui && !cli.gui {
-        return tui::run_tui(config);
+    if is_tui {
+        let shutdown = spawn_signal_flag();
+        return tokio::task::spawn_blocking(move || tui::run_tui_with_shutdown(config, shutdown))
+            .await?;
     }
 
     if cli.start && !cli.gui {
@@ -51,6 +54,36 @@ async fn main() -> Result<()> {
     }
 
     run_gui(config).await
+}
+
+fn spawn_signal_flag() -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let flag_sig = flag.clone();
+    tokio::spawn(async move {
+        let mut term_sig =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let mut hup_sig =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = async {
+                if let Some(ref mut sig) = term_sig {
+                    sig.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {},
+            _ = async {
+                if let Some(ref mut sig) = hup_sig {
+                    sig.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {},
+        }
+        flag_sig.store(true, Ordering::SeqCst);
+    });
+    flag
 }
 
 async fn run_headless(config: AppConfig) -> Result<()> {
@@ -108,6 +141,7 @@ async fn run_gui(config: AppConfig) -> Result<()> {
         let _ = axum::serve(listener, router).await;
     });
 
+    // Background health monitor probes ADB *outside* the stream_mgr mutex to avoid lock starvation
     let app_state_health = app_state.clone();
     let health_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(health_ms));
@@ -115,49 +149,24 @@ async fn run_gui(config: AppConfig) -> Result<()> {
             interval.tick().await;
             let state = app_state_health.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                if let Ok(mut mgr) = state.stream_mgr.lock() {
-                    let _ = mgr.check_and_recover();
+                let in_standby = if let Ok(mut mgr) = state.stream_mgr.lock() {
+                    mgr.check_running_health();
+                    mgr.is_standby()
+                } else {
+                    false
+                };
+                if in_standby
+                    && probe_device_ready_for_reconnect()
+                    && let Ok(mut mgr) = state.stream_mgr.lock()
+                {
+                    mgr.resume_from_standby();
                 }
             })
             .await;
         }
     });
 
-    let shutdown_flag = Arc::new(AtomicBool::new(false));
-    let shutdown_flag_sig = shutdown_flag.clone();
-    let app_state_term = app_state.clone();
-    let signal_handle = tokio::spawn(async move {
-        let mut term_sig =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        let mut hup_sig =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {},
-            _ = async {
-                if let Some(ref mut sig) = term_sig {
-                    sig.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {},
-            _ = async {
-                if let Some(ref mut sig) = hup_sig {
-                    sig.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {},
-        }
-        info!("Termination signal received, requesting graceful GUI shutdown...");
-        shutdown_flag_sig.store(true, Ordering::SeqCst);
-        let state = app_state_term.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(mut mgr) = state.stream_mgr.lock() {
-                let _ = mgr.stop();
-            }
-        })
-        .await;
-    });
+    let shutdown_flag = spawn_signal_flag();
 
     #[cfg(feature = "gui")]
     {
@@ -174,7 +183,6 @@ async fn run_gui(config: AppConfig) -> Result<()> {
 
     health_handle.abort();
     server_handle.abort();
-    signal_handle.abort();
 
     if let Ok(mut mgr) = app_state.stream_mgr.lock() {
         let _ = mgr.stop();

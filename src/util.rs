@@ -245,11 +245,12 @@ pub fn run_elevated(cmd: &str, args: &[&str]) -> Result<String> {
         }
     }
 
-    // 6. Interactive sudo (terminal fallback)
-    if let Ok(res) = Command::new("sudo").arg(cmd).args(args).output()
-        && res.status.success()
+    // 6. Interactive sudo (terminal fallback only when stdin is a TTY)
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1
+        && let Ok(status) = Command::new("sudo").arg(cmd).args(args).status()
+        && status.success()
     {
-        return Ok(String::from_utf8_lossy(&res.stdout).to_string());
+        return Ok(String::new());
     }
 
     anyhow::bail!(

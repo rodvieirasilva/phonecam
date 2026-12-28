@@ -196,11 +196,7 @@ async fn test_input_validation_rejects_malicious_payloads() {
         .unwrap();
     assert_eq!(res_rot.status(), StatusCode::BAD_REQUEST);
 
-    // Invalid card_label injection attempt on /api/start
-    let bad_cfg = AppConfig {
-        card_label: "Cam; rm -rf /".to_string(),
-        ..Default::default()
-    };
+    // Invalid resolution + attempt to inject log_file on /api/start
     let res_start = app
         .clone()
         .oneshot(
@@ -208,12 +204,15 @@ async fn test_input_validation_rejects_malicious_payloads() {
                 .uri("/api/start")
                 .method("POST")
                 .header("Content-Type", "application/json")
-                .body(Body::from(serde_json::to_string(&bad_cfg).unwrap()))
+                .body(Body::from(
+                    r#"{"resolution":"invalid","log_file":"/etc/passwd","max_log_lines":9999}"#,
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(res_start.status(), StatusCode::BAD_REQUEST);
+    assert!(res_start.headers().get("x-request-id").is_some());
 
     // Invalid Wi-Fi address injection attempt
     let res_wifi = app
@@ -228,4 +227,53 @@ async fn test_input_validation_rejects_malicious_payloads() {
         .await
         .unwrap();
     assert_eq!(res_wifi.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_status_never_leaks_api_token_and_start_cannot_mutate_log_file() {
+    use http_body_util::BodyExt;
+
+    let cfg = AppConfig {
+        api_token: "super-secret-fixed-token-999".to_string(),
+        ..Default::default()
+    };
+    let expected_log_path = cfg.resolved_log_file();
+    let state = Arc::new(AppState {
+        stream_mgr: Mutex::new(StreamManager::new(cfg)),
+    });
+    let app = create_router(state.clone());
+
+    // 1. GET /api/status must NEVER serialize api_token
+    let status_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/status")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status_res.status(), StatusCode::OK);
+    let body = status_res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&body);
+    assert!(!text.contains("super-secret-fixed-token-999"));
+
+    // 2. POST /api/start cannot overwrite log_file_path even if attacker passes log_file
+    let _ = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/start")
+                .method("POST")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    r#"{"facing":"invalid","log_file":"/etc/passwd","video_nr":99}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mgr = state.stream_mgr.lock().unwrap();
+    assert_eq!(*mgr.log_file_path(), expected_log_path);
 }

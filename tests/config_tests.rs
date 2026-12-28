@@ -91,7 +91,8 @@ fn test_config_json_serialization() {
 #[test]
 fn test_user_state_config_defaults() {
     let cfg = phonecam::config::UserStateConfig::default();
-    assert_eq!(cfg.last_ip, "192.168.1.50:5555");
+    assert_eq!(cfg.last_ip, "");
+    assert!(cfg.saved_ips.is_empty());
     assert_eq!(cfg.facing, "back");
     assert_eq!(cfg.resolution, "1920x1080");
     assert!(!cfg.auto_start);
@@ -141,7 +142,7 @@ fn test_config_template_parsing() {
     let template = phonecam::config::UserStateConfig::template_str();
     let loaded: phonecam::config::UserStateConfig =
         toml::from_str(template).expect("Failed to parse config.example.toml template");
-    assert_eq!(loaded.last_ip, "192.168.1.50:5555");
+    assert_eq!(loaded.last_ip, "");
     assert_eq!(loaded.facing, "back");
     assert_eq!(loaded.resolution, "1920x1080");
     assert_eq!(loaded.rotation, 0);
@@ -207,9 +208,18 @@ fn test_config_validation_and_build_info() {
         Some("my-fixed-code".to_string())
     );
 
-    // Auth header validation
+    // Auth header & token validation (reject CRLF injection & skip_serializing)
     assert!(validate_auth_header("authorization").is_ok());
     assert!(validate_auth_header("X-API-Key").is_ok());
     assert!(validate_auth_header("").is_err());
     assert!(validate_auth_header("Bad Header\r\n").is_err());
+    assert!(validate_api_token("good-token").is_ok());
+    assert!(validate_api_token("bad\r\ntoken").is_err());
+
+    let secret_cfg = AppConfig {
+        api_token: "top-secret-token-xyz".to_string(),
+        ..Default::default()
+    };
+    let serialized = serde_json::to_string(&secret_cfg).unwrap();
+    assert!(!serialized.contains("top-secret-token-xyz"));
 }

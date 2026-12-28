@@ -3,6 +3,7 @@ pub mod recovery;
 
 use anyhow::{Context, Result};
 use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -11,6 +12,8 @@ use tracing::{info, warn};
 use crate::config::AppConfig;
 use crate::v4l2::{detach_loopback_device, setup_loopback_device_with_buffers};
 pub use args::{build_ffmpeg_invert_args, build_scrcpy_args, spawn_preview_viewer};
+
+const MAX_LOG_READ_BYTES: u64 = 128 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamState {
@@ -77,8 +80,8 @@ impl StreamManager {
     }
 
     pub fn is_running(&mut self) -> bool {
-        if let Some(child) = &mut self.active_child {
-            match child.try_wait() {
+        let scrcpy_alive = match &mut self.active_child {
+            Some(child) => match child.try_wait() {
                 Ok(None) => true,
                 Ok(Some(status)) => {
                     info!("Stream process exited with status: {}", status);
@@ -88,27 +91,41 @@ impl StreamManager {
                     warn!("Error checking stream process: {}", e);
                     false
                 }
-            }
-        } else {
-            false
+            },
+            None => false,
+        };
+        if !scrcpy_alive {
+            return false;
         }
+        if let Some(ffmpeg) = &mut self.ffmpeg_child {
+            return match ffmpeg.try_wait() {
+                Ok(None) => true,
+                Ok(Some(status)) => {
+                    info!("Invert ffmpeg filter exited with status: {}", status);
+                    false
+                }
+                Err(e) => {
+                    warn!("Error checking ffmpeg filter process: {}", e);
+                    false
+                }
+            };
+        }
+        true
     }
 
     /// Stop active stream processes (scrcpy / ffmpeg / preview) without detaching the virtual device node
     pub fn stop_stream_processes(&mut self) {
         self.exit_standby();
 
-        if let Some(mut child) = self.preview_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(mut child) = self.active_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(mut child) = self.ffmpeg_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        for slot in [
+            &mut self.preview_child,
+            &mut self.active_child,
+            &mut self.ffmpeg_child,
+        ] {
+            if let Some(mut child) = slot.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
 
         let dev_path = self.config.video_device_path();
@@ -122,31 +139,30 @@ impl StreamManager {
         config.validate()?;
         self.stop_stream_processes();
 
-        self.log_file_path = config.resolved_log_file();
-        self.config = config;
-        self.state = StreamState::Starting;
-
+        let target_log = config.resolved_log_file();
         let dev_path = setup_loopback_device_with_buffers(
-            self.config.video_nr,
-            &self.config.card_label,
-            self.config.v4l2_max_buffers,
+            config.video_nr,
+            &config.card_label,
+            config.v4l2_max_buffers,
         )
         .context("Failed setting up v4l2 virtual device")?;
 
-        let dev_str = dev_path.to_string_lossy().to_string();
-
-        if let Some(parent) = self.log_file_path.parent() {
+        if let Some(parent) = target_log.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("Failed creating log directory {}", parent.display()))?;
         }
 
-        let log_file = File::create(&self.log_file_path).with_context(|| {
-            format!("Failed to create log file {}", self.log_file_path.display())
-        })?;
+        let log_file = File::create(&target_log)
+            .with_context(|| format!("Failed to create log file {}", target_log.display()))?;
         let log_err = log_file
             .try_clone()
             .context("Failed cloning log file handle")?;
 
+        self.log_file_path = target_log;
+        self.config = config;
+        self.state = StreamState::Starting;
+
+        let dev_str = dev_path.to_string_lossy().to_string();
         info!("Starting scrcpy camera stream with sink: {}", dev_str);
 
         if self.config.invert {
@@ -159,19 +175,30 @@ impl StreamManager {
                 .spawn()
                 .context("Failed to spawn scrcpy for invert pipeline")?;
 
-            let scrcpy_stdout = scrcpy_child
-                .stdout
-                .take()
-                .context("Failed to capture scrcpy stdout")?;
+            let scrcpy_stdout = match scrcpy_child.stdout.take() {
+                Some(s) => s,
+                None => {
+                    let _ = scrcpy_child.kill();
+                    let _ = scrcpy_child.wait();
+                    anyhow::bail!("Failed to capture scrcpy stdout");
+                }
+            };
 
             let ffmpeg_args = build_ffmpeg_invert_args(&dev_str);
-            let ffmpeg_child = Command::new("ffmpeg")
+            let ffmpeg_child = match Command::new("ffmpeg")
                 .args(&ffmpeg_args)
                 .stdin(Stdio::from(scrcpy_stdout))
                 .stdout(Stdio::null())
                 .stderr(Stdio::from(log_file))
                 .spawn()
-                .context("Failed to spawn ffmpeg negate filter")?;
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = scrcpy_child.kill();
+                    let _ = scrcpy_child.wait();
+                    return Err(e).context("Failed to spawn ffmpeg negate filter");
+                }
+            };
 
             self.active_child = Some(scrcpy_child);
             self.ffmpeg_child = Some(ffmpeg_child);
@@ -189,7 +216,7 @@ impl StreamManager {
         std::thread::sleep(Duration::from_millis(self.config.startup_wait_ms));
 
         if !self.is_running() {
-            let log_content = std::fs::read_to_string(&self.log_file_path).unwrap_or_default();
+            let log_content = self.get_recent_logs(40).join("\n");
             let err_msg = format!("scrcpy failed to start. Log: {}", log_content);
             self.state = StreamState::Error(err_msg.clone());
             anyhow::bail!(err_msg);
@@ -213,15 +240,23 @@ impl StreamManager {
         Ok(())
     }
 
-    /// Read the latest lines of logs
+    /// Read the tail of the log file (bounded to `MAX_LOG_READ_BYTES` to cap memory usage).
     pub fn get_recent_logs(&self, max_lines: usize) -> Vec<String> {
-        if let Ok(content) = std::fs::read_to_string(&self.log_file_path) {
-            let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
-            let start = lines.len().saturating_sub(max_lines);
-            lines[start..].to_vec()
-        } else {
-            Vec::new()
+        let Ok(mut file) = File::open(&self.log_file_path) else {
+            return Vec::new();
+        };
+        if let Ok(meta) = file.metadata()
+            && meta.len() > MAX_LOG_READ_BYTES
+        {
+            let _ = file.seek(SeekFrom::End(-(MAX_LOG_READ_BYTES as i64)));
         }
+        let mut buf = String::new();
+        if file.read_to_string(&mut buf).is_err() {
+            return Vec::new();
+        }
+        let lines: Vec<String> = buf.lines().map(str::to_string).collect();
+        let start = lines.len().saturating_sub(max_lines);
+        lines[start..].to_vec()
     }
 }
 

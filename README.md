@@ -333,28 +333,28 @@ PhoneCam includes an interactive WebRTC test page (`tests/webcam-test.html`) des
 - **Automated Headless Test**: Run `mise run test:browser` to automatically launch an isolated browser instance and verify that WebRTC actively binds to `/dev/video10`.
 
 ### UI TestIDs (`widget_name`) Reference
-For end-to-end automation and testing, all interactive elements in `src/ui/widgets.rs` expose standard test IDs:
+For end-to-end automation and testing, all interactive elements in `src/ui/widgets.rs` and `src/ui/widgets_camera.rs` expose deterministic GTK4 `widget_name` test IDs:
 
-| TestID (`objectName`) | Control Type | Description |
+| TestID (`widget_name`) | Control Type | Description |
 | :--- | :--- | :--- |
-| `btn-camera-rear` | Button | Toggles rear camera (`facing: "back"`) |
-| `btn-camera-front` | Button | Toggles selfie camera (`facing: "front"`) |
-| `combo-camera-lens` | ComboBox | Selects specific phone lens sensor |
-| `combo-resolution` | ComboBox | Selects resolution (1080p, 720p, 4K, 2K) |
-| `combo-crop` | ComboBox | Selects crop preset (16:9, 4:3, 1:1, custom) |
-| `combo-rotation` | ComboBox | Selects rotation (0°, 90°, 180°, 270°) |
-| `switch-flip-h` | Switch | Horizontal flip / mirror |
-| `switch-invert` | Switch | Hardware color inversion filter |
-| `switch-torch` | Switch | Flashlight / studio torch |
-| `switch-auto-start` | Switch | Auto-starts stream on launch |
-| `btn-preview` | Button | Opens live preview window for `/dev/video10` |
-| `btn-stream-action` | Button | Starts / stops `/dev/video10` stream |
-| `btn-refresh` | Button | Manually polls ADB device status & logs |
-| `input-wifi-address` | TextField | Enters phone IP:Port for wireless ADB |
-| `btn-wifi-connect` | Button | Connects to phone wirelessly via ADB |
-| `btn-wifi-tcpip` | Button | Enables TCP/IP port 5555 on USB phone |
-| `link-adb-docs` | LinkButton | Opens Android debugging setup guide |
-| `text-wifi-status` | Text | Displays live status and wireless guidance |
+| `btn-camera-rear` | `gtk4::Button` | Toggles rear camera (`facing: "back"`) |
+| `btn-camera-front` | `gtk4::Button` | Toggles selfie camera (`facing: "front"`) |
+| `combo-camera-lens` | `adw::ComboRow` | Selects specific phone lens sensor |
+| `combo-resolution` | `adw::ComboRow` | Selects resolution (1080p, 720p, 4K, 2K) |
+| `combo-crop` | `adw::ComboRow` | Selects crop preset (16:9, 4:3, 1:1, custom) |
+| `combo-rotation` | `adw::ComboRow` | Selects rotation (0°, 90°, 180°, 270°) |
+| `switch-flip-h` | `gtk4::Switch` | Horizontal flip / mirror |
+| `switch-invert` | `gtk4::Switch` | Hardware color inversion filter |
+| `switch-torch` | `gtk4::Switch` | Flashlight / studio torch |
+| `switch-auto-start` | `gtk4::Switch` | Auto-starts stream on launch |
+| `btn-preview` | `gtk4::Button` | Opens live preview window for `/dev/video10` |
+| `btn-stream-action` | `gtk4::Button` | Starts / stops `/dev/video10` stream |
+| `btn-refresh` | `gtk4::Button` | Manually polls ADB device status & logs |
+| `input-wifi-address` | `gtk4::Entry` | Enters phone IP:Port for wireless ADB |
+| `btn-wifi-connect` | `gtk4::Button` | Connects to phone wirelessly via ADB |
+| `btn-wifi-tcpip` | `gtk4::Button` | Enables TCP/IP port on USB phone |
+| `link-adb-docs` | `gtk4::LinkButton` | Opens Android debugging setup guide |
+| `text-wifi-status` | `adw::ActionRow` | Displays live status and wireless guidance |
 
 ---
 

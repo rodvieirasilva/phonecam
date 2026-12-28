@@ -84,16 +84,19 @@ fn test_check_and_recover_deterministic_with_mock_adb() {
     let _ = mgr.enter_standby();
     assert!(mgr.is_standby());
 
-    // When no device is attached, check_and_recover remains in standby waiting
+    // When no device is attached, probe is false and check_and_recover stays in standby
+    assert!(!phonecam::pipeline::recovery::probe_device_ready_for_reconnect());
     assert!(mgr.check_and_recover().is_ok());
     assert!(mgr.is_standby());
 
     // 2. Mock ADB reporting device CONNECTED
     std::fs::write(&mock_adb, "#!/bin/sh\nif [ \"$1\" = \"devices\" ]; then echo 'List of devices attached\nMOCKPHONE1 device product:p model:m device:d'; exit 0; fi\nexit 0\n").unwrap();
 
-    // When device connects, check_and_recover exits standby
+    // Probe detects reconnected device; when start() fails transiently on non-existent /dev/video96,
+    // check_and_recover stays in StandbyWaitingReconnect to retry instead of getting stuck in Error.
+    assert!(phonecam::pipeline::recovery::probe_device_ready_for_reconnect());
     assert!(mgr.check_and_recover().is_ok());
-    assert!(!mgr.is_standby());
+    assert!(mgr.is_standby());
 
     let _ = mgr.stop();
     unsafe {

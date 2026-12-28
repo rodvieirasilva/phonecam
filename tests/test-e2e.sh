@@ -167,10 +167,13 @@ REQUIRED_FILES=(
     "src/lib.rs"
     "src/main.rs"
     "src/commands.rs"
+    "src/adb/mod.rs"
     "src/config/mod.rs"
     "src/installer/mod.rs"
     "src/instance.rs"
+    "src/pipeline/mod.rs"
     "src/server/mod.rs"
+    "src/tui/mod.rs"
     "src/ui/mod.rs"
     "src/ui/theme.rs"
     "src/ui/client.rs"
@@ -178,13 +181,17 @@ REQUIRED_FILES=(
     "src/ui/widgets_camera.rs"
     "src/ui/state.rs"
     "src/ui/actions.rs"
+    "src/ui/actions_stream.rs"
     "src/ui/actions_wifi.rs"
     "src/ui/gtk_app.rs"
     "src/ui/theme.css"
     "tests/installer_tests.rs"
     "tests/instance_tests.rs"
+    "tests/server_security_tests.rs"
+    "tests/ui_client_tests.rs"
     "tests/ui_test.rs"
     "tests/reconnect_tests.rs"
+    "tests/lib/e2e_common.sh"
     "tests/test-tui-e2e.sh"
     "tests/test-ocr-e2e.sh"
     "tests/test-perf-e2e.sh"
@@ -205,7 +212,7 @@ done
 # 6. Sudoers rule syntax verification
 echo "==> Step 6: Testing Sudoers syntax..."
 TMP_SUDOERS=$(mktemp)
-echo "ALL ALL=(ALL) NOPASSWD: /usr/bin/modprobe v4l2loopback *, /usr/bin/rmmod v4l2loopback, /usr/bin/chmod 666 /dev/video*" > "$TMP_SUDOERS"
+printf 'ALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl load\nALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl unload\nALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl chmod\n' > "$TMP_SUDOERS"
 chmod 0440 "$TMP_SUDOERS" || true
 if command -v visudo >/dev/null 2>&1; then
     if sudo -n visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1 || visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1; then

@@ -54,8 +54,10 @@ cargo run -- --list-cameras || true
 # 5. Test live virtual device streaming for 3 seconds
 echo "==> Step 3: Testing 3-second live streaming into /dev/video10..."
 if [[ -e /dev/video10 ]]; then
+    EMU_LOG="$(mktemp)"
+    trap 'rm -f "$EMU_LOG"' EXIT
     # Start headless stream in background
-    cargo run -- --start --res 1280x720 > /tmp/phonecam_emu_test.log 2>&1 &
+    cargo run -- --start --res 1280x720 > "$EMU_LOG" 2>&1 &
     STREAM_PID=$!
 
     sleep 3

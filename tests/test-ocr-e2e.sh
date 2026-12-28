@@ -241,7 +241,9 @@ verify_phonecam_stream() {
 
     # Apply inverse transform if needed
     if [ -n "$post_process_filter" ]; then
-        "$MAGICK" "$CAPTURED_FRAME" $post_process_filter "$REVERSED_FRAME"
+        local -a filter_args=()
+        read -r -a filter_args <<< "$post_process_filter"
+        "$MAGICK" "$CAPTURED_FRAME" "${filter_args[@]}" "$REVERSED_FRAME"
     else
         cp "$CAPTURED_FRAME" "$REVERSED_FRAME"
     fi

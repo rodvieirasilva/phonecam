@@ -48,21 +48,21 @@ pub struct Cli {
     #[arg(long)]
     pub json: bool,
 
-    /// Camera facing direction: 'back' or 'front'
-    #[arg(long, short = 'f', default_value = "back")]
-    pub facing: String,
+    /// Camera facing direction: 'back' or 'front' (default from config.toml: back)
+    #[arg(long, short = 'f')]
+    pub facing: Option<String>,
 
     /// Specific device camera id to mirror (e.g. 0, 1, 2)
     #[arg(long)]
     pub camera_id: Option<u32>,
 
-    /// Video capture resolution (e.g. 1920x1080, 1280x720, 3840x2160)
-    #[arg(long, short = 'r', default_value = "1920x1080")]
-    pub res: String,
+    /// Video capture resolution (default from config.toml: 1920x1080)
+    #[arg(long, short = 'r')]
+    pub res: Option<String>,
 
-    /// Camera capture framerate
-    #[arg(long, default_value_t = 30)]
-    pub fps: u32,
+    /// Camera capture framerate (default: 30)
+    #[arg(long)]
+    pub fps: Option<u32>,
 
     /// Camera capture aspect ratio crop (e.g. 16:9, 4:3, 1:1, sensor)
     #[arg(long)]
@@ -81,8 +81,8 @@ pub struct Cli {
     pub flip_v: bool,
 
     /// Clockwise capture rotation in degrees (0, 90, 180, 270)
-    #[arg(long, default_value_t = 0)]
-    pub rotation: u32,
+    #[arg(long)]
+    pub rotation: Option<u32>,
 
     /// Invert video colors (negative effect)
     #[arg(long, short = 'i')]
@@ -108,9 +108,9 @@ pub struct Cli {
     #[arg(long)]
     pub tcpip: Option<Option<u16>>,
 
-    /// Virtual video device number (e.g. 10 for /dev/video10)
-    #[arg(long, env = "PHONECAM_VIDEO_NR", default_value_t = 10)]
-    pub video_nr: u32,
+    /// Virtual video device number (default from config.toml/env: 10 for /dev/video10)
+    #[arg(long, env = "PHONECAM_VIDEO_NR")]
+    pub video_nr: Option<u32>,
 
     /// Virtual webcam card label exposed to Linux applications
     #[arg(long, env = "PHONECAM_CARD_LABEL")]
@@ -124,9 +124,9 @@ pub struct Cli {
     #[arg(long, env = "PHONECAM_BIND_HOST")]
     pub bind_host: Option<String>,
 
-    /// Internal HTTP API server port
-    #[arg(long, env = "PHONECAM_PORT", default_value_t = 41789)]
-    pub port: u16,
+    /// Internal HTTP API server port (default from config.toml/env: 41789)
+    #[arg(long, env = "PHONECAM_PORT")]
+    pub port: Option<u16>,
 
     /// Allowed CORS origins for the local HTTP API (repeatable or comma-separated via PHONECAM_CORS_ORIGINS; empty disables CORS)
     #[arg(
@@ -136,7 +136,7 @@ pub struct Cli {
     )]
     pub cors_origins: Vec<String>,
 
-    /// API auth token mode: 'random' (default), '' or 'none' (disabled), or a fixed secret string
+    /// API auth token mode: 'random' (default), '' or 'none' (disabled), or a fixed secret string (prefer PHONECAM_API_TOKEN env var)
     #[arg(long, env = "PHONECAM_API_TOKEN")]
     pub api_token: Option<String>,
 

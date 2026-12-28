@@ -8,4 +8,4 @@ Icon=phonecam
 Terminal=false
 Categories=AudioVideo;Video;Recorder;Utility;
 Keywords=webcam;camera;phone;scrcpy;v4l2;streaming;
-StartupWMClass=phonecam
+StartupWMClass=com.omarchy.phonecam

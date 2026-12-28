@@ -32,8 +32,16 @@ impl AppConfig {
         }
         validate_bind_host(&self.bind_host)?;
         validate_auth_header(&self.auth_header)?;
+        validate_api_token(&self.api_token)?;
         Ok(())
     }
+}
+
+pub fn validate_api_token(token: &str) -> Result<()> {
+    if token.contains('\r') || token.contains('\n') {
+        bail!("Invalid api_token: must not contain CR or LF characters");
+    }
+    Ok(())
 }
 
 /// Resolve a configured token spec (`"random"`, `""`/`"none"`/`"disabled"`, or fixed token).
