@@ -19,7 +19,7 @@ run = 'RUSTFLAGS="-C linker=rust-lld" cargo build --target aarch64-unknown-linux
 
 [tasks."lint:sh"]
 description = "Check Bash scripts with bash -n and ShellCheck"
-run = 'for f in scripts/*.sh tests/*.sh; do bash -n "$f"; done && shellcheck -S warning scripts/*.sh tests/*.sh'
+run = 'for f in scripts/*.sh tests/*.sh tests/lib/*.sh; do bash -n "$f"; done && shellcheck -x -S warning scripts/*.sh tests/*.sh tests/lib/*.sh'
 
 [tasks."lint:ci"]
 description = "Lint GitHub Actions workflow files with actionlint"

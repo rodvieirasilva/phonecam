@@ -1,11 +1,21 @@
 #[cfg(feature = "gui")]
+pub mod actions;
+#[cfg(feature = "gui")]
+pub mod actions_stream;
+#[cfg(feature = "gui")]
+pub mod actions_wifi;
+#[cfg(feature = "gui")]
 pub mod client;
 #[cfg(feature = "gui")]
 pub mod gtk_app;
 #[cfg(feature = "gui")]
+pub mod state;
+#[cfg(feature = "gui")]
 pub mod theme;
 #[cfg(feature = "gui")]
 pub mod widgets;
+#[cfg(feature = "gui")]
+pub mod widgets_camera;
 
 #[cfg(feature = "gui")]
 pub fn run_desktop_ui(port: u16) -> Result<(), Box<dyn std::error::Error>> {

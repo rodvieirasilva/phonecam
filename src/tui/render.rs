@@ -1,149 +1,15 @@
-use anyhow::{Context, Result};
 use crossterm::{
-    cursor,
-    event::{self, Event},
-    execute,
-    style::ResetColor,
+    cursor, execute,
     terminal::{self, Clear, ClearType},
 };
 use std::io::{Write, stdout};
-use std::time::Duration;
 
-use crate::adb::{DeviceStatus, detect_device};
+use crate::adb::DeviceInfo;
 use crate::config::AppConfig;
-use crate::pipeline::{StreamManager, StreamState};
+use crate::pipeline::StreamState;
 
 const MIN_TUI_COLS: u16 = 68;
 const MIN_TUI_ROWS: u16 = 16;
-
-struct RawModeGuard;
-
-impl Drop for RawModeGuard {
-    fn drop(&mut self) {
-        let _ = terminal::disable_raw_mode();
-        let mut out = stdout();
-        let _ = execute!(out, cursor::Show, ResetColor);
-    }
-}
-
-pub fn run_tui(config: AppConfig) -> Result<()> {
-    println!("\nScanning for connected smartphone via ADB...");
-
-    // 1. Device validation loop
-    let device = loop {
-        match detect_device() {
-            Ok(dev) => match dev.status {
-                DeviceStatus::Connected => {
-                    break dev;
-                }
-                DeviceStatus::Unauthorized => {
-                    eprintln!("\n[WARN] Device unauthorized: {}", dev.serial);
-                    eprintln!(
-                        "   Please check your phone's screen and tap: 'Allow USB debugging'."
-                    );
-                    eprintln!("   Retrying in 2 seconds...");
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-                DeviceStatus::NotFound => {
-                    eprintln!("\n[INFO] No device detected");
-                    eprintln!("   1. Connect your phone using a USB-C data cable.");
-                    eprintln!("   2. Enable USB Debugging in Settings > Developer Options.");
-                    eprintln!("   Retrying in 3 seconds (Press Ctrl+C to cancel)...");
-                    std::thread::sleep(Duration::from_secs(3));
-                }
-                DeviceStatus::Offline => {
-                    eprintln!("\n[WARN] Device offline: {}", dev.serial);
-                    eprintln!("   Reconnecting ADB server...");
-                    let _ = std::process::Command::new("adb")
-                        .args(["reconnect"])
-                        .output();
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-            },
-            Err(e) => {
-                eprintln!("\n[ERROR] ADB Error: {}", e);
-                std::thread::sleep(Duration::from_secs(3));
-            }
-        }
-    };
-
-    println!(
-        "\n[OK] Connected: {} {} ({})",
-        device.brand.to_uppercase(),
-        device.model,
-        device.serial
-    );
-    if let Some(pct) = device.battery_percent {
-        println!(
-            "Battery: {}%{}",
-            pct,
-            if device.is_charging.unwrap_or(false) {
-                " (Charging)"
-            } else {
-                ""
-            }
-        );
-    }
-
-    // 2. Setup Stream Manager
-    let mut mgr = StreamManager::new(config.clone());
-
-    println!(
-        "Starting virtual webcam stream to {}...",
-        config.video_device_path()
-    );
-    if let Err(e) = mgr.start(config.clone()) {
-        eprintln!("\n[ERROR] Failed to start camera stream: {}", e);
-        return Err(e);
-    }
-
-    // 3. Render clean interactive dashboard
-    let mut last_state = mgr.state().clone();
-    render_dashboard_with_state(&device, &config, &last_state);
-
-    // 4. Raw terminal listener for ANY key press + resize + reconnect updates
-    terminal::enable_raw_mode().context("Failed to enable raw terminal mode")?;
-    let _terminal_guard = RawModeGuard;
-
-    let poll_ms = config.health_interval_ms.clamp(200, 2000);
-    let any_key_pressed = loop {
-        if event::poll(Duration::from_millis(poll_ms))? {
-            match event::read()? {
-                Event::Key(_) => break true,
-                Event::Resize(_, _) => {
-                    render_dashboard_with_state(&device, &config, mgr.state());
-                }
-                _ => {}
-            }
-        }
-
-        // Health check & fault-tolerant recovery on cable disconnect or Wi-Fi drop
-        let _ = mgr.check_and_recover();
-        if *mgr.state() != last_state {
-            last_state = mgr.state().clone();
-            render_dashboard_with_state(&device, &config, &last_state);
-        }
-    };
-
-    // Restore terminal
-    drop(_terminal_guard);
-    println!();
-
-    if any_key_pressed {
-        println!("\nKey pressed: Stopping stream and detaching virtual device...");
-    } else {
-        println!("\nStream process terminated.");
-    }
-
-    // 5. Clean teardown and auto-detach
-    let _ = mgr.stop();
-    println!(
-        "Virtual webcam {} detached cleanly. Done.\n",
-        config.video_device_path()
-    );
-
-    Ok(())
-}
 
 fn truncate_or_pad(s: &str, max_len: usize) -> String {
     let count = s.chars().count();
@@ -168,14 +34,14 @@ fn box_line(content: &str, width: usize) -> String {
     format!("║  {}{:pad$}║", trimmed, "")
 }
 
-/// Format the dashboard into an array of lines, guaranteed to be exactly the same width (68 chars).
-pub fn format_dashboard(dev: &crate::adb::DeviceInfo, cfg: &AppConfig) -> Vec<String> {
+/// Format the dashboard into an array of lines, guaranteed to be exactly 68 chars wide.
+pub fn format_dashboard(dev: &DeviceInfo, cfg: &AppConfig) -> Vec<String> {
     format_dashboard_with_state(dev, cfg, &StreamState::Running)
 }
 
 /// Format the dashboard reflecting the active `StreamState` (Running, Standby, Error).
 pub fn format_dashboard_with_state(
-    dev: &crate::adb::DeviceInfo,
+    dev: &DeviceInfo,
     cfg: &AppConfig,
     state: &StreamState,
 ) -> Vec<String> {
@@ -281,15 +147,11 @@ pub fn format_dashboard_with_state(
     ]
 }
 
-pub fn render_dashboard(dev: &crate::adb::DeviceInfo, cfg: &AppConfig) {
+pub fn render_dashboard(dev: &DeviceInfo, cfg: &AppConfig) {
     render_dashboard_with_state(dev, cfg, &StreamState::Running);
 }
 
-pub fn render_dashboard_with_state(
-    dev: &crate::adb::DeviceInfo,
-    cfg: &AppConfig,
-    state: &StreamState,
-) {
+pub fn render_dashboard_with_state(dev: &DeviceInfo, cfg: &AppConfig, state: &StreamState) {
     let mut out = stdout();
     let _ = execute!(out, Clear(ClearType::All), cursor::MoveTo(0, 0));
 
@@ -318,7 +180,7 @@ pub fn render_dashboard_with_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adb::{DeviceInfo, DeviceStatus};
+    use crate::adb::DeviceStatus;
 
     #[test]
     fn test_format_dashboard_alignment_standard() {
@@ -335,13 +197,11 @@ mod tests {
 
         let lines = format_dashboard(&dev, &cfg);
         assert_eq!(lines.len(), 16);
-
         for (i, line) in lines.iter().enumerate() {
-            let count = line.chars().count();
             assert_eq!(
-                count, 68,
-                "Line {} does not have 68 chars (got {}): '{}'",
-                i, count, line
+                line.chars().count(),
+                68,
+                "Line {i} width mismatch: '{line}'"
             );
         }
     }
@@ -363,25 +223,19 @@ mod tests {
             ..Default::default()
         };
 
-        let lines = format_dashboard(&dev, &cfg);
-        for (i, line) in lines.iter().enumerate() {
-            let count = line.chars().count();
-            assert_eq!(
-                count, 68,
-                "Overflow test: Line {} does not have 68 chars (got {}): '{}'",
-                i, count, line
-            );
+        for (i, line) in format_dashboard(&dev, &cfg).iter().enumerate() {
+            assert_eq!(line.chars().count(), 68, "Overflow line {i}: '{line}'");
         }
     }
 
     #[test]
     fn test_format_dashboard_alignment_empty_strings() {
         let dev = DeviceInfo {
-            serial: "".to_string(),
+            serial: String::new(),
             status: DeviceStatus::Connected,
-            model: "".to_string(),
-            brand: "".to_string(),
-            android_version: "".to_string(),
+            model: String::new(),
+            brand: String::new(),
+            android_version: String::new(),
             battery_percent: None,
             is_charging: None,
         };
@@ -390,14 +244,8 @@ mod tests {
             ..Default::default()
         };
 
-        let lines = format_dashboard(&dev, &cfg);
-        for (i, line) in lines.iter().enumerate() {
-            let count = line.chars().count();
-            assert_eq!(
-                count, 68,
-                "Empty test: Line {} does not have 68 chars (got {}): '{}'",
-                i, count, line
-            );
+        for (i, line) in format_dashboard(&dev, &cfg).iter().enumerate() {
+            assert_eq!(line.chars().count(), 68, "Empty line {i}: '{line}'");
         }
     }
 

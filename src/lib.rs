@@ -1,5 +1,6 @@
 pub mod adb;
 pub mod cli;
+pub mod commands;
 pub mod config;
 pub mod installer;
 pub mod instance;

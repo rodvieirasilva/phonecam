@@ -21,53 +21,26 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
+# shellcheck source=tests/lib/e2e_common.sh
+source "$SCRIPT_DIR/tests/lib/e2e_common.sh"
 
 echo "=========================================================="
 echo "  PhoneCam Fault Tolerance & Auto-Reconnect E2E Test"
 echo "=========================================================="
 
-# 1. Locate PhoneCam binary
-if [ -f "target/release/phonecam" ]; then
-    PHONECAM_BIN="$SCRIPT_DIR/target/release/phonecam"
-elif [ -f "target/debug/phonecam" ]; then
-    PHONECAM_BIN="$SCRIPT_DIR/target/debug/phonecam"
-else
-    echo "==> Compiling PhoneCam release binary..."
-    cargo build --release
-    PHONECAM_BIN="$SCRIPT_DIR/target/release/phonecam"
-fi
+PHONECAM_BIN="$(detect_phonecam_bin "$SCRIPT_DIR")"
 echo "  PhoneCam binary: $PHONECAM_BIN"
 
-# Check ffmpeg
 if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "[SKIP] ffmpeg is required for reconnect E2E test."
     exit 0
 fi
 
-# Detect ImageMagick
-if command -v magick >/dev/null 2>&1; then
-    MAGICK="magick"
-elif command -v convert >/dev/null 2>&1; then
-    MAGICK="convert"
-else
-    MAGICK=""
-fi
+MAGICK="$(detect_magick_bin)"
+HAVE_OCR=false
+if command -v tesseract >/dev/null 2>&1; then HAVE_OCR=true; fi
 
-# Detect Tesseract
-if command -v tesseract >/dev/null 2>&1; then
-    HAVE_OCR=true
-else
-    HAVE_OCR=false
-fi
-
-# Ensure /dev/video10 is ready
-if [ ! -c /dev/video10 ]; then
-    echo "==> Setting up /dev/video10 loopback device..."
-    sudo -n modprobe v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2 2>/dev/null || true
-    sudo -n chmod 666 /dev/video10 2>/dev/null || true
-fi
-
-if [ ! -c /dev/video10 ]; then
+if ! ensure_video10_device; then
     echo "[SKIP] /dev/video10 loopback device is not available in this environment."
     exit 0
 fi
@@ -90,21 +63,12 @@ touch "$STATE_FILE"
 TOKEN_INIT="1000"
 echo "$TOKEN_INIT" > "$TOKEN_FILE"
 
-# Pre-generate high-contrast pattern images for all tokens to avoid magick latency during stream start
 if [ -n "$MAGICK" ]; then
     echo "==> Pre-rendering pattern test frames (1280x720) for all test cycles..."
     FONT_ARG=()
-    for f in \
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" \
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" \
-        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf" \
-        "/usr/share/fonts/dejavu/DejaVuSans.ttf" \
-        "/usr/share/fonts/TTF/DejaVuSans.ttf"; do
-        if [ -f "$f" ]; then
-            FONT_ARG=(-font "$f")
-            break
-        fi
-    done
+    if FOUND_FONT="$(detect_dejavu_font)"; then
+        FONT_ARG=(-font "$FOUND_FONT")
+    fi
     "$MAGICK" -size 1280x720 xc:white -fill black "${FONT_ARG[@]}" -pointsize 120 -gravity center -annotate +0+0 "$TOKEN_INIT" "$TMP_DIR/stage_${TOKEN_INIT}.png"
     for c in $(seq 1 "$CYCLES"); do
         tk="$(( 2000 + c * 111 ))"
