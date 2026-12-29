@@ -161,9 +161,9 @@ pub fn render_dashboard_with_state(dev: &DeviceInfo, cfg: &AppConfig, state: &St
         && rows > 0
         && (cols < MIN_TUI_COLS || rows < MIN_TUI_ROWS)
     {
-        let _ = writeln!(
+        let _ = write!(
             out,
-            "PhoneCam v{} — Terminal too small ({cols}x{rows}, need >= {MIN_TUI_COLS}x{MIN_TUI_ROWS}). Press any key to detach.",
+            "PhoneCam v{} — Terminal too small ({cols}x{rows}, need >= {MIN_TUI_COLS}x{MIN_TUI_ROWS}). Press any key to detach.\r\n",
             env!("CARGO_PKG_VERSION")
         );
         let _ = out.flush();

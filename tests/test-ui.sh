@@ -13,7 +13,11 @@ echo "  PhoneCam Native GTK4 & Libadwaita UI Tests"
 echo "=========================================================="
 
 echo "==> Running cargo test --test ui_test..."
-cargo test --test ui_test -- --nocapture
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
+    xvfb-run -a cargo test --test ui_test -- --nocapture
+else
+    cargo test --test ui_test -- --nocapture
+fi
 
 echo "=========================================================="
 echo "  [PASS] All UI Tests Passed Successfully!"

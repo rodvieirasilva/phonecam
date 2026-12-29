@@ -31,6 +31,12 @@ impl AppConfig {
             );
         }
         validate_bind_host(&self.bind_host)?;
+        if self.port == 0 {
+            bail!("Invalid port '0': must be between 1 and 65535");
+        }
+        if self.adb_tcpip_port == 0 {
+            bail!("Invalid adb_tcpip_port '0': must be between 1 and 65535");
+        }
         validate_auth_header(&self.auth_header)?;
         validate_api_token(&self.api_token)?;
         Ok(())
@@ -139,16 +145,29 @@ pub fn validate_camera_ar(ar: &str) -> Result<()> {
 
 pub fn validate_crop(crop: &str) -> Result<()> {
     let parts: Vec<&str> = crop.split(':').collect();
-    if parts.len() != 4 || !parts.iter().all(|p| p.parse::<u32>().is_ok()) {
+    if parts.len() != 4 {
         bail!(
             "Invalid crop '{}': expected width:height:x:y integers",
             crop
         );
     }
+    let parsed: Result<Vec<u32>, _> = parts.iter().map(|p| p.parse::<u32>()).collect();
+    let Ok(nums) = parsed else {
+        bail!(
+            "Invalid crop '{}': expected width:height:x:y integers",
+            crop
+        );
+    };
+    if nums[0] == 0 || nums[1] == 0 {
+        bail!("Invalid crop '{}': width and height must be > 0", crop);
+    }
     Ok(())
 }
 
 pub fn validate_card_label(label: &str) -> Result<()> {
+    if label.contains('\r') || label.contains('\n') {
+        bail!("Invalid card_label: must not contain CR or LF characters");
+    }
     let trimmed = label.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {
         bail!("Invalid card_label: must be 1..64 characters");

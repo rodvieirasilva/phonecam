@@ -105,9 +105,11 @@ pub fn wire_settings_and_wifi_actions(
         let _ = ucfg_crop.borrow().save();
     });
 
-    let is_up_lens = is_updating;
+    let is_up_lens = is_updating.clone();
     let ucfg_lens = user_cfg.clone();
     let client_lens = api_client.clone();
+    let rear_for_lens = ui.btn_camera_rear.downgrade();
+    let front_for_lens = ui.btn_camera_front.downgrade();
     ui.combo_camera_lens.connect_selected_notify(move |combo| {
         if is_up_lens.load(Ordering::SeqCst) {
             return;
@@ -138,6 +140,15 @@ pub fn wire_settings_and_wifi_actions(
             } else {
                 "back"
             };
+            if let (Some(rear), Some(front)) = (rear_for_lens.upgrade(), front_for_lens.upgrade()) {
+                if facing == "front" {
+                    front.add_css_class("suggested-action");
+                    rear.remove_css_class("suggested-action");
+                } else {
+                    rear.add_css_class("suggested-action");
+                    front.remove_css_class("suggested-action");
+                }
+            }
             ucfg_lens.borrow_mut().camera_id = Some(id_str.to_string());
             ucfg_lens.borrow_mut().facing = facing.to_string();
             let _ = ucfg_lens.borrow().save();
@@ -155,6 +166,8 @@ pub fn wire_settings_and_wifi_actions(
     ] {
         let this_weak = btn.downgrade();
         let other_weak = other_btn.downgrade();
+        let combo_lens_weak = ui.combo_camera_lens.downgrade();
+        let is_up_btn = is_updating.clone();
         let ucfg = user_cfg.clone();
         let client = api_client.clone();
         let facing_str = facing.to_string();
@@ -162,7 +175,16 @@ pub fn wire_settings_and_wifi_actions(
             if let (Some(this), Some(other)) = (this_weak.upgrade(), other_weak.upgrade()) {
                 this.add_css_class("suggested-action");
                 other.remove_css_class("suggested-action");
-                ucfg.borrow_mut().facing = facing_str.clone();
+                {
+                    let mut cfg = ucfg.borrow_mut();
+                    cfg.facing = facing_str.clone();
+                    cfg.camera_id = None;
+                }
+                if let Some(combo) = combo_lens_weak.upgrade() {
+                    is_up_btn.store(true, Ordering::SeqCst);
+                    combo.set_selected(0);
+                    is_up_btn.store(false, Ordering::SeqCst);
+                }
                 let _ = ucfg.borrow().save();
                 client.post_async(
                     "/api/set-facing",

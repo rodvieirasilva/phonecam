@@ -6,10 +6,18 @@ on:
     # Optional weekly run
     - cron: '0 3 * * 0'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   test-emulator:
     name: Test with Android Emulator (API 34)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -22,8 +30,10 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          sudo DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Retries=3
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update \
+            -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
             scrcpy libv4l-dev ffmpeg pkg-config libgtk-4-dev libadwaita-1-dev xvfb
 
       - name: Install Rust toolchain
@@ -49,6 +59,12 @@ jobs:
           disable-animations: true
           script: |
             adb wait-for-device
+            for _ in $(seq 1 60); do
+              if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then
+                break
+              fi
+              sleep 2
+            done
             adb shell getprop ro.product.model
             xvfb-run -a cargo test --all-targets
             ./tests/test-android-emulator.sh

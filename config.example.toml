@@ -20,8 +20,8 @@ facing = "back"
 # Target capture resolution: "1920x1080", "1280x720", "3840x2160"
 resolution = "1920x1080"
 
-# Crop preset / framing aspect ratio: "16:9", "4:3", "1:1"
-# crop = "16:9"
+# Crop rectangle: "width:height:x:y" (e.g. "1920:1080:0:0")
+# crop = "1920:1080:0:0"
 
 # Aspect ratio constraint for camera sensor
 # camera_ar = "16:9"

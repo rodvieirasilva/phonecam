@@ -3,9 +3,14 @@ pub mod parse;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+use std::time::Duration;
 
 use crate::config::validate_wifi_address;
+use crate::util::run_command_with_timeout;
 pub use parse::{parse_adb_devices, parse_battery_info, parse_scrcpy_cameras};
+
+const ADB_CMD_TIMEOUT: Duration = Duration::from_secs(5);
+const ADB_NET_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceInfo {
@@ -41,9 +46,9 @@ pub fn detect_device() -> Result<DeviceInfo> {
         anyhow::bail!("adb (Android Debug Bridge) is not installed. Please install android-tools.");
     }
 
-    let output = Command::new("adb")
-        .args(["devices", "-l"])
-        .output()
+    let mut cmd = Command::new("adb");
+    cmd.args(["devices", "-l"]);
+    let output = run_command_with_timeout(&mut cmd, ADB_CMD_TIMEOUT)
         .context("Failed to run 'adb devices -l'")?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -95,9 +100,9 @@ pub fn detect_device() -> Result<DeviceInfo> {
 }
 
 fn get_prop(serial: &str, prop: &str) -> Result<String> {
-    let output = Command::new("adb")
-        .args(["-s", serial, "shell", "getprop", prop])
-        .output()?;
+    let mut cmd = Command::new("adb");
+    cmd.args(["-s", serial, "shell", "getprop", prop]);
+    let output = run_command_with_timeout(&mut cmd, ADB_CMD_TIMEOUT)?;
     let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if val.is_empty() {
         anyhow::bail!("Property {} empty", prop);
@@ -106,11 +111,9 @@ fn get_prop(serial: &str, prop: &str) -> Result<String> {
 }
 
 fn get_battery(serial: &str) -> (Option<u32>, Option<bool>) {
-    let output = Command::new("adb")
-        .args(["-s", serial, "shell", "dumpsys", "battery"])
-        .output();
-
-    if let Ok(out) = output {
+    let mut cmd = Command::new("adb");
+    cmd.args(["-s", serial, "shell", "dumpsys", "battery"]);
+    if let Ok(out) = run_command_with_timeout(&mut cmd, ADB_CMD_TIMEOUT) {
         let text = String::from_utf8_lossy(&out.stdout);
         parse_battery_info(&text)
     } else {
@@ -126,8 +129,7 @@ pub fn list_cameras(serial: Option<&str>) -> Result<Vec<CameraInfo>> {
     }
     cmd.arg("--list-cameras");
 
-    let output = cmd
-        .output()
+    let output = run_command_with_timeout(&mut cmd, ADB_NET_TIMEOUT)
         .context("Failed to execute 'scrcpy --list-cameras'")?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -148,9 +150,9 @@ pub fn list_cameras(serial: Option<&str>) -> Result<Vec<CameraInfo>> {
 /// Connect to Android device over Wi-Fi via ADB TCP/IP (e.g. "192.168.1.50:5555")
 pub fn connect_wifi(ip_port: &str) -> Result<String> {
     let target = validate_wifi_address(ip_port)?;
-    let output = Command::new("adb")
-        .args(["connect", &target])
-        .output()
+    let mut cmd = Command::new("adb");
+    cmd.args(["connect", &target]);
+    let output = run_command_with_timeout(&mut cmd, ADB_NET_TIMEOUT)
         .context("Failed to run 'adb connect'")?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -159,12 +161,16 @@ pub fn connect_wifi(ip_port: &str) -> Result<String> {
     } else {
         format!("{}\n{}", stdout, stderr)
     };
+    let lower = combined.to_ascii_lowercase();
 
-    if !output.status.success()
-        || stdout.contains("failed to connect")
-        || stdout.contains("cannot connect")
-        || stdout.contains("Connection refused")
-    {
+    let positive = lower.contains("connected to ") || lower.contains("already connected to ");
+    let negative = lower.contains("unable to connect")
+        || lower.contains("failed to connect")
+        || lower.contains("cannot connect")
+        || lower.contains("connection refused")
+        || lower.contains("error:");
+
+    if !output.status.success() || negative || !positive {
         anyhow::bail!("adb connect failed: {}", combined);
     }
     Ok(stdout)
@@ -175,10 +181,10 @@ pub fn enable_tcpip(port: u16) -> Result<String> {
     if port == 0 {
         anyhow::bail!("ADB TCP/IP port must be greater than 0");
     }
-    let output = Command::new("adb")
-        .args(["tcpip", &port.to_string()])
-        .output()
-        .context("Failed to run 'adb tcpip'")?;
+    let mut cmd = Command::new("adb");
+    cmd.args(["tcpip", &port.to_string()]);
+    let output =
+        run_command_with_timeout(&mut cmd, ADB_CMD_TIMEOUT).context("Failed to run 'adb tcpip'")?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let combined = if stderr.is_empty() {
@@ -209,7 +215,8 @@ pub fn disconnect_wifi(ip_port: Option<&str>) -> Result<String> {
             cmd.arg(validated);
         }
     }
-    let output = cmd.output().context("Failed to run 'adb disconnect'")?;
+    let output = run_command_with_timeout(&mut cmd, ADB_CMD_TIMEOUT)
+        .context("Failed to run 'adb disconnect'")?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let combined = if stderr.is_empty() {
@@ -217,5 +224,8 @@ pub fn disconnect_wifi(ip_port: Option<&str>) -> Result<String> {
     } else {
         format!("{}\n{}", stdout, stderr)
     };
+    if !output.status.success() || combined.to_ascii_lowercase().contains("error:") {
+        anyhow::bail!("adb disconnect failed: {}", combined);
+    }
     Ok(combined)
 }

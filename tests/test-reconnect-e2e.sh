@@ -49,15 +49,11 @@ CYCLES="${RECONNECT_CYCLES:-5}"
 STANDBY_SEC="${RECONNECT_STANDBY_SEC:-5}"
 STREAM_SEC="${RECONNECT_STREAM_SEC:-5}"
 
-TMP_DIR=$(mktemp -d /tmp/phonecam_reconnect_test_XXXXXX)
-MOCK_BIN_DIR="$TMP_DIR/bin"
-mkdir -p "$MOCK_BIN_DIR"
+init_e2e_sandbox "phonecam_reconnect_test"
 STATE_FILE="$TMP_DIR/phone_connected"
 TOKEN_FILE="$TMP_DIR/current_token"
 READER_FRAME="$TMP_DIR/reader_frame.png"
 READER_LOG="$TMP_DIR/reader.log"
-export XDG_RUNTIME_DIR="$TMP_DIR/runtime"
-mkdir -p "$XDG_RUNTIME_DIR"
 
 touch "$STATE_FILE"
 TOKEN_INIT="1000"
@@ -76,18 +72,10 @@ if [ -n "$MAGICK" ]; then
     done
 fi
 
+# shellcheck disable=SC2329
 cleanup() {
-    # Terminate background processes
-    if [ -n "${READER_PID:-}" ]; then
-        kill "$READER_PID" 2>/dev/null || true
-        wait "$READER_PID" 2>/dev/null || true
-    fi
-    if [ -n "${PHONECAM_PID:-}" ]; then
-        kill -TERM "$PHONECAM_PID" 2>/dev/null || true
-        wait "$PHONECAM_PID" 2>/dev/null || true
-    fi
-    killall -q scrcpy 2>/dev/null || true
-    fuser -k /dev/video10 2>/dev/null || true
+    stop_process_tree "${READER_PID:-}"
+    stop_process_tree "${PHONECAM_PID:-}"
     rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT INT TERM
@@ -146,6 +134,9 @@ else
 fi
 FF_PID=$!
 
+# Ensure child ffmpeg is terminated cleanly when PhoneCam stops scrcpy
+trap 'kill -TERM "${FF_PID:-}" 2>/dev/null || true; wait "${FF_PID:-}" 2>/dev/null || true; exit 0' TERM INT
+
 # Monitor state file to terminate when phone cable is unplugged
 while [ -f "$STATE_FILE" ] && kill -0 "$FF_PID" 2>/dev/null; do
     sleep 0.1
@@ -158,22 +149,21 @@ chmod +x "$MOCK_BIN_DIR/scrcpy"
 export PATH="$MOCK_BIN_DIR:$PATH"
 
 echo "==> Step 1: Starting PhoneCam ($PHONECAM_BIN --start) with initial token '$TOKEN_INIT'..."
-fuser -k /dev/video10 2>/dev/null || true
 
-"$PHONECAM_BIN" --start > "$TMP_DIR/phonecam.log" 2>&1 &
+"$PHONECAM_BIN" --start > "$TMP_DIR/phonecam_stdout.log" 2>&1 &
 PHONECAM_PID=$!
 sleep 2.0
 
 if ! kill -0 "$PHONECAM_PID" 2>/dev/null; then
     echo "  [FAIL] PhoneCam failed to start. Log:"
-    cat "$TMP_DIR/phonecam.log"
+    cat "$TMP_DIR/phonecam_stdout.log"
     exit 1
 fi
 echo "  [PASS] PhoneCam running cleanly (PID: $PHONECAM_PID)"
 
 echo "==> Step 2: Attaching persistent consumer application to /dev/video10..."
 # The reader reads continuously from /dev/video10, updating reader_frame.png and logging FPS
-ffmpeg -f v4l2 -i /dev/video10 -vf fps=2 -update 1 -y "$READER_FRAME" -f null - >/dev/null 2>"$READER_LOG" &
+ffmpeg -nostdin -f v4l2 -i /dev/video10 -vf fps=2 -update 1 -y "$READER_FRAME" -f null - >/dev/null 2>"$READER_LOG" &
 READER_PID=$!
 sleep 1.5
 
@@ -187,7 +177,7 @@ echo "  [PASS] Consumer application successfully reading from /dev/video10 (PID:
 # Verify initial frame OCR
 if [ "$HAVE_OCR" = true ] && [ -n "$MAGICK" ]; then
     ocr_init=""
-    for _ in {1..12}; do
+    for _ in {1..15}; do
         cp -f "$READER_FRAME" "$TMP_DIR/snap.png" 2>/dev/null || true
         ocr_init=$( (tesseract "$TMP_DIR/snap.png" stdout --psm 7 -l eng 2>/dev/null || true) | tr -d '[:space:]' )
         if [[ "$ocr_init" == *"$TOKEN_INIT"* ]]; then
@@ -198,7 +188,9 @@ if [ "$HAVE_OCR" = true ] && [ -n "$MAGICK" ]; then
     if [[ "$ocr_init" == *"$TOKEN_INIT"* ]]; then
         echo "  [PASS] Initial stream verified via OCR: read token '$TOKEN_INIT'"
     else
-        echo "  [WARN] Initial stream OCR detected '$ocr_init' (expected '$TOKEN_INIT')"
+        echo "  [FAIL] Initial stream OCR detected '$ocr_init' (expected '$TOKEN_INIT')"
+        cat "$TMP_DIR/phonecam_stdout.log"
+        exit 1
     fi
 fi
 

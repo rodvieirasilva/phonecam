@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::util::write_file_atomic;
+use crate::util::{write_file_atomic, write_file_atomic_mode};
 
 pub const DESKTOP_TEMPLATE: &str = include_str!("../../pkgbuild/phonecam.desktop");
 pub const ICON_SVG: &str = include_str!("../../assets/phonecam.svg");
@@ -101,6 +101,9 @@ impl Installer {
         }
 
         Self::install_to(&home, &bin_path, manage)?;
+        if !Self::is_test_or_ci() {
+            system::grant_portal_permissions();
+        }
 
         println!("\n✅ PhoneCam successfully installed!");
         println!("   Desktop: Launch from application menu or run `phonecam`");
@@ -121,13 +124,14 @@ impl Installer {
         let user_bin = user_bin_dir.join("phonecam");
 
         if bin_path.exists() && bin_path != user_bin {
-            fs::copy(bin_path, &user_bin)
-                .with_context(|| format!("Failed to copy binary to {}", user_bin.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&user_bin, fs::Permissions::from_mode(0o755));
-            }
+            let bytes = fs::read(bin_path)
+                .with_context(|| format!("Failed to read binary {}", bin_path.display()))?;
+            write_file_atomic_mode(&user_bin, &bytes, 0o755).with_context(|| {
+                format!(
+                    "Failed to install binary atomically to {}",
+                    user_bin.display()
+                )
+            })?;
             tracing::info!("Installed user binary: {}", user_bin.display());
         }
 
@@ -159,7 +163,6 @@ impl Installer {
             .arg(&apps_dir)
             .status();
 
-        system::grant_portal_permissions();
         system::restore_sudo_ownership(home);
 
         if manage_system {

@@ -4,33 +4,25 @@
 # ==============================================================================
 # Verifies that Chromium / Brave browser interacting with PhoneCam:
 # 1. PhoneCam initializes /dev/video10 and starts streaming
-# 2. Serves tests/webcam-test.html over local HTTP
-# 3. Enumerates 'PhoneCam Virtual Camera' in navigator.mediaDevices.enumerateDevices()
-# 4. Successfully connects to /dev/video10 in WebRTC video capture engine
+# 2. Serves tests/webcam-test.html over local HTTP (scoped to tests/)
+# 3. Acquires 'PhoneCam Virtual Camera' in navigator.mediaDevices.getUserMedia()
+# 4. Reports a valid PHONECAM_STREAM_RESULT JSON payload with non-zero dimensions
 # ==============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
+# shellcheck source=tests/lib/e2e_common.sh
+source "$SCRIPT_DIR/tests/lib/e2e_common.sh"
 
 echo "=========================================================="
 echo "  PhoneCam Browser WebRTC Virtual Camera E2E Test"
 echo "=========================================================="
 
-# 1. Locate PhoneCam binary
-if [ -f "target/release/phonecam" ]; then
-    PHONECAM_BIN="$SCRIPT_DIR/target/release/phonecam"
-elif [ -f "target/debug/phonecam" ]; then
-    PHONECAM_BIN="$SCRIPT_DIR/target/debug/phonecam"
-else
-    echo "==> Compiling PhoneCam release binary..."
-    cargo build --release
-    PHONECAM_BIN="$SCRIPT_DIR/target/release/phonecam"
-fi
+PHONECAM_BIN="$(detect_phonecam_bin "$SCRIPT_DIR")"
 echo "  PhoneCam binary: $PHONECAM_BIN"
 
-# 2. Detect available browser
 BROWSER_BIN="${BROWSER_OVERRIDE:-}"
 if [ -n "$BROWSER_BIN" ] && command -v "$BROWSER_BIN" >/dev/null 2>&1; then
     :
@@ -45,74 +37,28 @@ else
     exit 0
 fi
 
-echo "  Browser detected: $BROWSER_BIN ($(which "$BROWSER_BIN"))"
+echo "  Browser detected: $BROWSER_BIN ($(command -v "$BROWSER_BIN"))"
 
-# 3. Verify /dev/video10 loopback device setup
-if [ ! -c /dev/video10 ]; then
-    echo "==> Setting up /dev/video10 loopback device..."
-    sudo -n modprobe v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2 2>/dev/null || true
-    sudo -n chmod 666 /dev/video10 2>/dev/null || true
-fi
-
-if [ ! -c /dev/video10 ]; then
+if ! ensure_video10_device; then
     echo "[SKIP] /dev/video10 loopback device is not available in this environment."
     exit 0
 fi
 
-TMP_DIR=$(mktemp -d /tmp/phonecam_browser_test_XXXXXX)
-MOCK_BIN_DIR="$TMP_DIR/bin"
-mkdir -p "$MOCK_BIN_DIR"
+init_e2e_sandbox "phonecam_browser_test"
 TMP_PROFILE="$TMP_DIR/profile"
 mkdir -p "$TMP_PROFILE"
-export XDG_RUNTIME_DIR="$TMP_DIR/runtime"
-mkdir -p "$XDG_RUNTIME_DIR"
 
+# shellcheck disable=SC2329
 cleanup() {
-    # Terminate background jobs
-    if [ -n "${BROWSER_PID:-}" ]; then
-        kill "$BROWSER_PID" 2>/dev/null || true
-        wait "$BROWSER_PID" 2>/dev/null || true
-    fi
-    if [ -n "${PHONECAM_PID:-}" ]; then
-        kill -TERM "$PHONECAM_PID" 2>/dev/null || true
-        wait "$PHONECAM_PID" 2>/dev/null || true
-    fi
-    if [ -n "${HTTP_PID:-}" ]; then
-        kill "$HTTP_PID" 2>/dev/null || true
-        wait "$HTTP_PID" 2>/dev/null || true
-    fi
-    killall -q scrcpy 2>/dev/null || true
-    fuser -k /dev/video10 2>/dev/null || true
+    stop_process_tree "${BROWSER_PID:-}"
+    stop_process_tree "${PHONECAM_PID:-}"
+    stop_process_tree "${HTTP_PID:-}"
     rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT INT TERM
 
-# 4. Mock ADB
-cat << 'EOF' > "$MOCK_BIN_DIR/adb"
-#!/usr/bin/env bash
-if [[ "$*" == *"devices -l"* ]]; then
-    echo "List of devices attached"
-    echo "BROWSER001            device usb:1-1 product:dm3q model:Galaxy_S24_Ultra device:dm3q"
-    exit 0
-elif [[ "$*" == *"getprop ro.product.model"* ]]; then
-    echo "Galaxy S24 Ultra"
-    exit 0
-elif [[ "$*" == *"getprop ro.product.brand"* ]]; then
-    echo "Samsung"
-    exit 0
-elif [[ "$*" == *"getprop ro.build.version.release"* ]]; then
-    echo "15"
-    exit 0
-elif [[ "$*" == *"dumpsys battery"* ]]; then
-    echo "status: 2"
-    echo "level: 90"
-    exit 0
-fi
-exit 0
-EOF
-chmod +x "$MOCK_BIN_DIR/adb"
+create_mock_adb "$MOCK_BIN_DIR" "BROWSER001"
 
-# 5. Mock scrcpy
 cat << 'EOF' > "$MOCK_BIN_DIR/scrcpy"
 #!/usr/bin/env bash
 SINK=""
@@ -127,29 +73,50 @@ chmod +x "$MOCK_BIN_DIR/scrcpy"
 
 export PATH="$MOCK_BIN_DIR:$PATH"
 
-# 6. Pick random port for test HTTP server
-PORT=$(( 8900 + RANDOM % 1000 ))
+# Serve ONLY tests/ on an OS-assigned ephemeral port
+PORT_FILE="$TMP_DIR/http_port"
+echo "==> Step 1: Starting scoped test HTTP server..."
+python3 - "$SCRIPT_DIR/tests" "$PORT_FILE" >/dev/null 2>&1 << 'EOF' &
+import functools, http.server, socketserver, sys
 
-echo "==> Step 1: Starting test HTTP server on port $PORT..."
-python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1 &
+serve_dir, port_file = sys.argv[1], sys.argv[2]
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=serve_dir)
+class SilentHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+handler = functools.partial(SilentHandler, directory=serve_dir)
+with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
+    with open(port_file, "w") as f:
+        f.write(str(httpd.server_address[1]))
+    httpd.serve_forever()
+EOF
 HTTP_PID=$!
-sleep 0.5
 
-# 7. Start PhoneCam in headless stream mode
+for _ in $(seq 1 25); do
+    if [ -s "$PORT_FILE" ]; then
+        break
+    fi
+    sleep 0.1
+done
+PORT="$(cat "$PORT_FILE" 2>/dev/null || true)"
+if [ -z "$PORT" ]; then
+    echo "  [FAIL] Failed to start local test HTTP server"
+    exit 1
+fi
+echo "  [PASS] Test HTTP server listening on 127.0.0.1:$PORT"
+
 echo "==> Step 2: Starting PhoneCam ($PHONECAM_BIN --start)..."
-fuser -k /dev/video10 2>/dev/null || true
-"$PHONECAM_BIN" --start > "$TMP_DIR/phonecam.log" 2>&1 &
+"$PHONECAM_BIN" --start > "$TMP_DIR/phonecam_stdout.log" 2>&1 &
 PHONECAM_PID=$!
 sleep 1.5
 
 if ! kill -0 "$PHONECAM_PID" 2>/dev/null; then
     echo "  [FAIL] PhoneCam failed to start. Log:"
-    cat "$TMP_DIR/phonecam.log"
+    cat "$TMP_DIR/phonecam_stdout.log"
     exit 1
 fi
 echo "  [PASS] PhoneCam running cleanly (PID: $PHONECAM_PID)"
 
-# 8. Launch Browser in headless mode pointing to webcam-test.html
 echo "==> Step 3: Launching $BROWSER_BIN headless WebRTC instance..."
 STDERR_LOG="$TMP_DIR/browser_stderr.log"
 
@@ -163,61 +130,87 @@ STDERR_LOG="$TMP_DIR/browser_stderr.log"
     --use-fake-ui-for-media-stream \
     --enable-logging=stderr \
     --v=1 \
-    "http://127.0.0.1:$PORT/tests/webcam-test.html?autorun=1" >/dev/null 2>"$STDERR_LOG" &
+    "http://127.0.0.1:$PORT/webcam-test.html?autorun=1" >/dev/null 2>"$STDERR_LOG" &
 BROWSER_PID=$!
 
-# 9. Monitor browser detection and device acquisition
-echo "==> Step 4: Verifying camera enumeration and WebRTC attachment..."
-FOUND_DEVICE=false
+echo "==> Step 4: Verifying WebRTC camera acquisition and live frame dimensions..."
+STREAM_VERIFIED=false
 ATTACHED_DEVICE=false
 
-for _ in $(seq 1 40); do
-    if [ ! -f "$STDERR_LOG" ]; then
-        sleep 0.2
+is_descendant_of() {
+    local pid="$1"
+    local ancestor="$2"
+    local cur="$pid"
+    local hops=0
+    while [ -n "$cur" ] && [ "$cur" -gt 1 ] && [ "$hops" -lt 16 ]; do
+        if [ "$cur" = "$ancestor" ]; then
+            return 0
+        fi
+        if [ ! -r "/proc/$cur/stat" ]; then
+            return 1
+        fi
+        cur="$(awk '{print $4}' "/proc/$cur/stat" 2>/dev/null || true)"
+        hops=$((hops + 1))
+    done
+    return 1
+}
+
+for _ in $(seq 1 50); do
+    if [ -f "$STDERR_LOG" ] && grep -q "PHONECAM_STREAM_RESULT:" "$STDERR_LOG"; then
+        if python3 - "$STDERR_LOG" << 'EOF'
+import json, re, sys
+text = open(sys.argv[1], errors="ignore").read()
+matches = re.findall(r'PHONECAM_STREAM_RESULT:\s*(\{[^\n]*\})', text)
+for raw in reversed(matches):
+    try:
+        # Chromium stderr may append quote/source metadata after JSON
+        obj, _ = json.JSONDecoder().raw_decode(raw)
+        if (
+            obj.get("success") is True
+            and obj.get("isPhoneCam") is True
+            and int(obj.get("width", 0)) > 0
+            and int(obj.get("height", 0)) > 0
+        ):
+            print(f"Verified WebRTC stream: label={obj.get('label')!r} {obj.get('width')}x{obj.get('height')}")
+            sys.exit(0)
+    except Exception:
         continue
+sys.exit(1)
+EOF
+        then
+            STREAM_VERIFIED=true
+        fi
     fi
 
-    # Check if PhoneCam Virtual Camera was enumerated
-    if grep -q -i "PhoneCam" "$STDERR_LOG" || grep -q -i "PHONECAM" "$STDERR_LOG" || grep -q -i "virtual" "$STDERR_LOG"; then
-        FOUND_DEVICE=true
-    fi
-
-    # Check if browser opened /dev/video10
-    ACTIVE_PIDS=$(fuser /dev/video10 2>/dev/null || true)
-    if [ -n "$ACTIVE_PIDS" ]; then
-        # Check if browser PID or any of its child processes opened the device node
+    if [ -n "${BROWSER_PID:-}" ] && kill -0 "$BROWSER_PID" 2>/dev/null; then
+        ACTIVE_PIDS="$(fuser /dev/video10 2>/dev/null || true)"
         for pid in $ACTIVE_PIDS; do
-            if [ "$pid" != "$PHONECAM_PID" ] && kill -0 "$pid" 2>/dev/null; then
+            if is_descendant_of "$pid" "$BROWSER_PID"; then
                 ATTACHED_DEVICE=true
                 break
             fi
         done
     fi
 
-    if [ "$FOUND_DEVICE" = true ] && [ "$ATTACHED_DEVICE" = true ]; then
+    if [ "$STREAM_VERIFIED" = true ]; then
         break
     fi
     sleep 0.2
 done
 
-# Kill browser cleanly
-kill "$BROWSER_PID" 2>/dev/null || true
-wait "$BROWSER_PID" 2>/dev/null || true
+stop_process_tree "${BROWSER_PID:-}"
 unset BROWSER_PID
 
-if [ "$FOUND_DEVICE" = true ] || [ "$ATTACHED_DEVICE" = true ]; then
-    echo "  [PASS] $BROWSER_BIN successfully connected to 'PhoneCam Virtual Camera' in WebRTC"
-else
-    echo "  [FAIL] $BROWSER_BIN failed to discover or attach to 'PhoneCam Virtual Camera'"
-    echo "--- Browser Log ---"
-    cat "$STDERR_LOG"
+if [ "$STREAM_VERIFIED" != true ]; then
+    echo "  [FAIL] $BROWSER_BIN did not report a valid PhoneCam WebRTC stream result (success=true, isPhoneCam=true, width>0, height>0)"
+    echo "--- Browser Log (tail) ---"
+    tail -n 60 "$STDERR_LOG" 2>/dev/null || true
     exit 1
 fi
 
+echo "  [PASS] $BROWSER_BIN verified live WebRTC video capture from 'PhoneCam Virtual Camera'"
 if [ "$ATTACHED_DEVICE" = true ]; then
-    echo "  [PASS] $BROWSER_BIN WebRTC engine actively attached and opened /dev/video10"
-else
-    echo "  [PASS] Camera enumeration verified cleanly"
+    echo "  [PASS] Confirmed $BROWSER_BIN process tree opened /dev/video10 directly"
 fi
 
 echo "=========================================================="

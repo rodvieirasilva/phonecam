@@ -159,8 +159,21 @@ fn test_config_validation_and_build_info() {
 
     // Reject shell / modprobe injection in card_label
     assert!(validate_card_label("PhoneCam; rm -rf /").is_err());
+    assert!(validate_card_label("PhoneCam\nEvil").is_err());
     assert!(validate_card_label("").is_err());
     assert!(validate_card_label("PhoneCam Virtual Camera").is_ok());
+
+    // Reject zero ports and zero-dimension crops
+    let bad_port = AppConfig {
+        port: 0,
+        ..Default::default()
+    };
+    assert!(bad_port.validate().is_err());
+    let bad_tcpip = AppConfig {
+        adb_tcpip_port: 0,
+        ..Default::default()
+    };
+    assert!(bad_tcpip.validate().is_err());
 
     // Facing / rotation / resolution / crop / ar
     assert!(validate_facing("back").is_ok());
@@ -170,6 +183,7 @@ fn test_config_validation_and_build_info() {
     assert!(validate_resolution("1920x1080").is_ok());
     assert!(validate_resolution("notares").is_err());
     assert!(validate_crop("1920:1080:0:0").is_ok());
+    assert!(validate_crop("0:1080:0:0").is_err());
     assert!(validate_crop("bad:crop").is_err());
     assert!(validate_camera_ar("16:9").is_ok());
     assert!(validate_camera_ar("sensor").is_ok());

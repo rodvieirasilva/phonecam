@@ -34,9 +34,8 @@ jobs:
             libgtk-4-dev libadwaita-1-dev libv4l-dev ffmpeg desktop-file-utils \
             imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core \
             v4l2loopback-dkms xvfb shellcheck
-          sudo modprobe v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 || true
+          sudo modprobe v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2 || true
           sudo chmod 666 /dev/video10 2>/dev/null || true
-          echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/phonecam-ci
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -64,7 +63,7 @@ jobs:
 
       - name: Shell Script & Workflow Static Analysis (ShellCheck, bash -n, actionlint)
         run: |
-          for f in scripts/*.sh tests/*.sh tests/lib/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh tests/*.sh tests/lib/*.sh pkgbuild/PKGBUILD; do bash -n "$f"; done
           shellcheck -x -S warning scripts/*.sh tests/*.sh tests/lib/*.sh
           actionlint
 
@@ -102,6 +101,13 @@ jobs:
 
       - name: Run Performance, Memory, CPU & Teardown E2E
         run: ./tests/test-perf-e2e.sh
+
+      - name: Run Cable Disconnect & Auto-Reconnect E2E
+        env:
+          RECONNECT_CYCLES: "2"
+          RECONNECT_STANDBY_SEC: "3"
+          RECONNECT_STREAM_SEC: "3"
+        run: ./tests/test-reconnect-e2e.sh
 
       - name: Run CLI, Packaging & Asset E2E Test Suite
         env:

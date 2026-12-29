@@ -11,9 +11,11 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
+use tracing::Instrument;
 
 use crate::adb::{CameraInfo, DeviceInfo};
 use crate::config::{AppConfig, BuildInfo, DEFAULT_AUTH_HEADER};
@@ -23,6 +25,16 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 
 pub struct AppState {
     pub stream_mgr: Mutex<StreamManager>,
+    pub shutting_down: AtomicBool,
+}
+
+impl AppState {
+    pub fn new(stream_mgr: StreamManager) -> Self {
+        Self {
+            stream_mgr: Mutex::new(stream_mgr),
+            shutting_down: AtomicBool::new(false),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -51,16 +63,29 @@ pub struct StatusResponse {
     pub build: BuildInfo,
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// Safe HTTP DTO for `POST /api/start`: allows ONLY camera/stream parameters.
 /// Infrastructure fields (`log_file`, `max_log_lines`, `video_nr`, `card_label`, `bind_host`,
 /// `port`, `api_token`, `auth_header`, `cors_allowed_origins`) are immutable from HTTP.
+/// Omitted optional fields (`camera_id`, `camera_ar`, `crop`) preserve existing config;
+/// explicit JSON `null` clears them to `None`.
 #[derive(Debug, Deserialize, Default)]
 pub struct StartStreamPayload {
     pub facing: Option<String>,
-    pub camera_id: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub camera_id: Option<Option<u32>>,
     pub resolution: Option<String>,
-    pub camera_ar: Option<String>,
-    pub crop: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub camera_ar: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub crop: Option<Option<String>>,
     pub fps: Option<u32>,
     pub flip_h: Option<bool>,
     pub flip_v: Option<bool>,
@@ -238,9 +263,9 @@ pub fn create_router_with_auth(
         .route("/healthz", get(handlers::healthz))
         .route("/version", get(handlers::version_endpoint))
         .merge(api_routes)
-        .layer(middleware::from_fn(attach_request_id))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn(attach_request_id))
         .with_state(router_state);
 
     if let Some(cors) = build_cors_layer(cors_allowed_origins, &effective_header) {
@@ -255,11 +280,18 @@ async fn attach_request_id(req: Request, next: Next) -> Response {
         .headers()
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
-        .filter(|s| !s.trim().is_empty() && s.len() <= 64)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic()))
         .map(str::to_string)
         .unwrap_or_else(|| crate::util::generate_random_hex(8));
 
-    let mut response = next.run(req).await;
+    let span = tracing::info_span!(
+        "http_request",
+        request_id = %req_id,
+        method = %req.method(),
+        path = %req.uri().path(),
+    );
+    let mut response = next.run(req).instrument(span).await;
     if let Ok(val) = HeaderValue::from_str(&req_id) {
         response
             .headers_mut()

@@ -35,10 +35,16 @@ impl Default for ThemePalette {
     }
 }
 
+fn omarchy_state_root() -> std::path::PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::util::home_dir().join(".local/state"))
+}
+
 impl ThemePalette {
     pub fn load_current() -> Self {
-        let colors_path =
-            crate::util::home_dir().join(".local/state/omarchy/current/theme/colors.toml");
+        let colors_path = omarchy_state_root().join("omarchy/current/theme/colors.toml");
         if let Ok(content) = std::fs::read_to_string(&colors_path) {
             let mut pal = Self::default();
             for line in content.lines() {
@@ -100,8 +106,9 @@ pub fn setup_theme_monitor(
     current_palette: &Rc<RefCell<ThemePalette>>,
 ) -> Vec<gio::FileMonitor> {
     let mut monitors = Vec::new();
-    let theme_dir = crate::util::home_dir().join(".local/state/omarchy/current/theme");
-    let current_dir = crate::util::home_dir().join(".local/state/omarchy/current");
+    let state_root = omarchy_state_root();
+    let theme_dir = state_root.join("omarchy/current/theme");
+    let current_dir = state_root.join("omarchy/current");
 
     let css_provider = css_provider.clone();
     let current_palette = current_palette.clone();
@@ -129,9 +136,11 @@ pub fn setup_theme_monitor(
                         id.remove();
                     }
                     let cb_inner = cb.clone();
+                    let debounce_id_inner = debounce_id_clone.clone();
                     let id = glib::timeout_add_local_once(
                         std::time::Duration::from_millis(80),
                         move || {
+                            *debounce_id_inner.borrow_mut() = None;
                             cb_inner();
                         },
                     );

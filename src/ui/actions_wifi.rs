@@ -34,13 +34,22 @@ pub fn wire_wifi_actions(
             status_row.set_subtitle("Disconnecting wireless ADB...");
             let status_cb = wifi_status_weak.clone();
             let btn_cb = btn_wifi_weak.clone();
-            client_wifi.post_async("/api/disconnect-wifi", None, move |_| {
+            client_wifi.post_async("/api/disconnect-wifi", None, move |res| {
                 if let (Some(sr), Some(b)) = (status_cb.upgrade(), btn_cb.upgrade()) {
-                    sr.set_title("WI-FI DISCONNECTED");
-                    sr.set_subtitle("Wireless link disconnected.");
-                    b.set_label("Connect Wi-Fi");
-                    b.remove_css_class("destructive-action");
-                    b.add_css_class("suggested-action");
+                    match res {
+                        Ok(_) => {
+                            sr.set_title("WI-FI DISCONNECTED");
+                            sr.set_subtitle("Wireless link disconnected.");
+                            b.set_label("Connect Wi-Fi");
+                            b.remove_css_class("destructive-action");
+                            b.add_css_class("suggested-action");
+                        }
+                        Err(e) => {
+                            sr.set_subtitle(&glib::markup_escape_text(&format!(
+                                "Disconnect failed: {e}"
+                            )));
+                        }
+                    }
                     b.set_sensitive(true);
                 }
             });
@@ -127,15 +136,6 @@ pub fn wire_wifi_actions(
                     }
                 },
             );
-        }
-    });
-
-    let ucfg_entry = user_cfg;
-    ui.wifi_entry.connect_changed(move |entry| {
-        let text = entry.text().trim().to_string();
-        if !text.is_empty() && (text.contains('.') || text.contains(':')) {
-            ucfg_entry.borrow_mut().remember_ip(&text);
-            let _ = ucfg_entry.borrow().save();
         }
     });
 

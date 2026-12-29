@@ -3,7 +3,7 @@ pub mod render;
 use anyhow::{Context, Result};
 use crossterm::{
     cursor,
-    event::{self, Event},
+    event::{self, Event, KeyEventKind},
     execute,
     style::ResetColor,
     terminal,
@@ -35,6 +35,16 @@ impl Drop for RawModeGuard {
     }
 }
 
+fn interruptible_sleep(total: Duration, shutdown_flag: &AtomicBool) {
+    let step = Duration::from_millis(100);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < total && !shutdown_flag.load(Ordering::SeqCst) {
+        let rem = total.saturating_sub(elapsed).min(step);
+        std::thread::sleep(rem);
+        elapsed += rem;
+    }
+}
+
 pub fn run_tui(config: AppConfig) -> Result<()> {
     run_tui_with_shutdown(config, Arc::new(AtomicBool::new(false)))
 }
@@ -55,14 +65,14 @@ pub fn run_tui_with_shutdown(config: AppConfig, shutdown_flag: Arc<AtomicBool>) 
                         "   Please check your phone's screen and tap: 'Allow USB debugging'."
                     );
                     eprintln!("   Retrying in 2 seconds...");
-                    std::thread::sleep(Duration::from_secs(2));
+                    interruptible_sleep(Duration::from_secs(2), &shutdown_flag);
                 }
                 DeviceStatus::NotFound => {
                     eprintln!("\n[INFO] No device detected");
                     eprintln!("   1. Connect your phone using a USB-C data cable.");
                     eprintln!("   2. Enable USB Debugging in Settings > Developer Options.");
                     eprintln!("   Retrying in 3 seconds (Press Ctrl+C to cancel)...");
-                    std::thread::sleep(Duration::from_secs(3));
+                    interruptible_sleep(Duration::from_secs(3), &shutdown_flag);
                 }
                 DeviceStatus::Offline => {
                     eprintln!("\n[WARN] Device offline: {}", dev.serial);
@@ -70,12 +80,12 @@ pub fn run_tui_with_shutdown(config: AppConfig, shutdown_flag: Arc<AtomicBool>) 
                     let _ = std::process::Command::new("adb")
                         .args(["reconnect"])
                         .output();
-                    std::thread::sleep(Duration::from_secs(2));
+                    interruptible_sleep(Duration::from_secs(2), &shutdown_flag);
                 }
             },
             Err(e) => {
                 eprintln!("\n[ERROR] ADB Error: {}", e);
-                std::thread::sleep(Duration::from_secs(3));
+                interruptible_sleep(Duration::from_secs(3), &shutdown_flag);
             }
         }
     };
@@ -160,14 +170,17 @@ pub fn run_tui_with_shutdown(config: AppConfig, shutdown_flag: Arc<AtomicBool>) 
         if shutdown_flag.load(Ordering::SeqCst) {
             break false;
         }
-        if event::poll(Duration::from_millis(150))? {
-            match event::read()? {
-                Event::Key(_) => break true,
-                Event::Resize(_, _) => {
+        match event::poll(Duration::from_millis(150)) {
+            Ok(true) => match event::read() {
+                Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => break true,
+                Ok(Event::Resize(_, _)) => {
                     render_dashboard_with_state(&device, &config, &last_state);
                 }
-                _ => {}
-            }
+                Ok(_) => {}
+                Err(_) => break false,
+            },
+            Ok(false) => {}
+            Err(_) => break false,
         }
         if let Ok(guard) = mgr.try_lock()
             && *guard.state() != last_state

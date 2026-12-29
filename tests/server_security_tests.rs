@@ -2,7 +2,7 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 use phonecam::config::AppConfig;
@@ -13,9 +13,7 @@ use phonecam::server::{
 
 fn setup_default_app() -> axum::Router {
     let cfg = AppConfig::default();
-    let state = Arc::new(AppState {
-        stream_mgr: Mutex::new(StreamManager::new(cfg)),
-    });
+    let state = Arc::new(AppState::new(StreamManager::new(cfg)));
     create_router(state)
 }
 
@@ -34,9 +32,7 @@ async fn test_cors_strict_by_default_and_configurable() {
 
     // 2. Explicit allowed origin: allows configured origin only
     let cfg = AppConfig::default();
-    let state = Arc::new(AppState {
-        stream_mgr: Mutex::new(StreamManager::new(cfg)),
-    });
+    let state = Arc::new(AppState::new(StreamManager::new(cfg)));
     let allowed = vec!["http://localhost:3000".to_string()];
     let app = create_router_with_options(state, &allowed, None);
 
@@ -73,9 +69,7 @@ async fn test_cors_strict_by_default_and_configurable() {
 #[tokio::test]
 async fn test_api_bearer_token_authentication() {
     let cfg = AppConfig::default();
-    let state = Arc::new(AppState {
-        stream_mgr: Mutex::new(StreamManager::new(cfg)),
-    });
+    let state = Arc::new(AppState::new(StreamManager::new(cfg)));
     let app = create_router_with_options(state, &[], Some("secret-token-123".to_string()));
 
     // Missing token -> 401
@@ -111,9 +105,7 @@ async fn test_api_bearer_token_authentication() {
 async fn test_custom_auth_header_and_disabled_auth_modes() {
     // 1. Custom header (e.g. X-API-Key) with fixed code
     let cfg = AppConfig::default();
-    let state = Arc::new(AppState {
-        stream_mgr: Mutex::new(StreamManager::new(cfg)),
-    });
+    let state = Arc::new(AppState::new(StreamManager::new(cfg)));
     let app_custom =
         create_router_with_auth(state, &[], Some("fixed-key-99".to_string()), "X-API-Key");
 
@@ -145,9 +137,7 @@ async fn test_custom_auth_header_and_disabled_auth_modes() {
 
     // 2. Empty/disabled token -> open without auth header
     let cfg2 = AppConfig::default();
-    let state2 = Arc::new(AppState {
-        stream_mgr: Mutex::new(StreamManager::new(cfg2)),
-    });
+    let state2 = Arc::new(AppState::new(StreamManager::new(cfg2)));
     let app_open = create_router_with_auth(state2, &[], Some(String::new()), "authorization");
     let res_open = app_open
         .oneshot(
@@ -238,9 +228,7 @@ async fn test_status_never_leaks_api_token_and_start_cannot_mutate_log_file() {
         ..Default::default()
     };
     let expected_log_path = cfg.resolved_log_file();
-    let state = Arc::new(AppState {
-        stream_mgr: Mutex::new(StreamManager::new(cfg)),
-    });
+    let state = Arc::new(AppState::new(StreamManager::new(cfg)));
     let app = create_router(state.clone());
 
     // 1. GET /api/status must NEVER serialize api_token

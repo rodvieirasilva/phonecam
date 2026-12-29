@@ -6,7 +6,7 @@ use http_body_util::BodyExt;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 use phonecam::config::AppConfig;
@@ -120,8 +120,7 @@ async fn test_fake_phone_detection_and_api() {
 
     // 3. API Status endpoint with fake phone
     let cfg = AppConfig::default();
-    let stream_mgr = Mutex::new(StreamManager::new(cfg));
-    let state = Arc::new(AppState { stream_mgr });
+    let state = Arc::new(AppState::new(StreamManager::new(cfg)));
     let router = create_router(state.clone());
 
     let req = Request::builder()

@@ -1,9 +1,10 @@
 use super::{CameraInfo, DeviceStatus};
 
-/// Parse raw output of `adb devices -l` into serial and DeviceStatus
+/// Parse raw output of `adb devices -l` into serial and DeviceStatus.
+/// Prioritizes Connected (`device`) over `unauthorized` over `offline` so stale
+/// Wi-Fi entries do not shadow an actively connected phone.
 pub fn parse_adb_devices(stdout: &str) -> (Option<String>, DeviceStatus) {
-    let mut found_serial = None;
-    let mut status = DeviceStatus::NotFound;
+    let mut best: Option<(u8, String, DeviceStatus)> = None;
 
     for line in stdout.lines() {
         let line = line.trim();
@@ -14,28 +15,25 @@ pub fn parse_adb_devices(stdout: &str) -> (Option<String>, DeviceStatus) {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 2 {
             let serial = parts[0];
-            let state = parts[1];
-            found_serial = Some(serial.to_string());
-
-            match state {
-                "device" => {
-                    status = DeviceStatus::Connected;
+            let (rank, st) = match parts[1] {
+                "device" => (3, DeviceStatus::Connected),
+                "unauthorized" => (2, DeviceStatus::Unauthorized),
+                "offline" => (1, DeviceStatus::Offline),
+                _ => continue,
+            };
+            if best.as_ref().is_none_or(|(r, _, _)| rank > *r) {
+                best = Some((rank, serial.to_string(), st));
+                if rank == 3 {
                     break;
                 }
-                "unauthorized" => {
-                    status = DeviceStatus::Unauthorized;
-                    break;
-                }
-                "offline" => {
-                    status = DeviceStatus::Offline;
-                    break;
-                }
-                _ => {}
             }
         }
     }
 
-    (found_serial, status)
+    match best {
+        Some((_, serial, status)) => (Some(serial), status),
+        None => (None, DeviceStatus::NotFound),
+    }
 }
 
 /// Parse raw output of `dumpsys battery` into level percentage and charging state
@@ -84,9 +82,9 @@ pub fn parse_scrcpy_cameras(combined_output: &str) -> Vec<CameraInfo> {
 
             let mut resolution = "Unknown".to_string();
             if let Some(paren_start) = line.find('(')
-                && let Some(paren_end) = line.find(')')
+                && let Some(rel_end) = line[paren_start + 1..].find(')')
             {
-                let inner = &line[paren_start + 1..paren_end];
+                let inner = &line[paren_start + 1..paren_start + 1 + rel_end];
                 for part in inner.split(',') {
                     let part = part.trim();
                     if part.contains('x') && part.chars().all(|c| c.is_ascii_digit() || c == 'x') {

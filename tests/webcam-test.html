@@ -172,7 +172,7 @@
     </div>
 
     <div class="card">
-      <h3 style="margin-top:0;">Diagnostics & Diagnostics Log</h3>
+      <h3 style="margin-top:0;">Diagnostics &amp; Log</h3>
       <table id="devices-table">
         <thead>
           <tr>
@@ -218,13 +218,22 @@
         videoDevices.forEach(d => {
           const tr = document.createElement('tr');
           const isPhoneCam = d.label.toLowerCase().includes('phonecam') || d.label.toLowerCase().includes('virtual');
-          tr.innerHTML = `
-            <td style="font-weight:${isPhoneCam ? 'bold' : 'normal'}; color:${isPhoneCam ? 'var(--accent)' : 'inherit'}">
-              ${d.label || '(Permission needed to view label)'}
-            </td>
-            <td>${d.kind}</td>
-            <td style="color:${isPhoneCam ? 'var(--success)' : 'var(--muted)'}">${isPhoneCam ? 'PhoneCam Match' : 'Other Camera'}</td>
-          `;
+
+          const tdLabel = document.createElement('td');
+          tdLabel.style.fontWeight = isPhoneCam ? 'bold' : 'normal';
+          tdLabel.style.color = isPhoneCam ? 'var(--accent)' : 'inherit';
+          tdLabel.textContent = d.label || '(Permission needed to view label)';
+
+          const tdKind = document.createElement('td');
+          tdKind.textContent = d.kind;
+
+          const tdStatus = document.createElement('td');
+          tdStatus.style.color = isPhoneCam ? 'var(--success)' : 'var(--muted)';
+          tdStatus.textContent = isPhoneCam ? 'PhoneCam Match' : 'Other Camera';
+
+          tr.appendChild(tdLabel);
+          tr.appendChild(tdKind);
+          tr.appendChild(tdStatus);
           tbody.appendChild(tr);
         });
 
@@ -260,38 +269,55 @@
         };
         console.log("PHONECAM_CALLING_GET_USER_MEDIA: " + JSON.stringify(constraints));
 
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        let stream = await navigator.mediaDevices.getUserMedia(constraints);
         console.log("PHONECAM_GOT_STREAM: " + stream.id);
-        activeStream = stream;
-        videoEl.srcObject = stream;
 
         // Re-enumerate now that permission is granted (labels are now populated)
         devices = await enumerateAllDevices();
         videoDevices = devices.filter(d => d.kind === 'videoinput');
-        targetDevice = videoDevices.find(d => 
-          d.label.toLowerCase().includes('phonecam') || 
+        targetDevice = videoDevices.find(d =>
+          d.label.toLowerCase().includes('phonecam') ||
           d.label.toLowerCase().includes('virtual')
         );
 
-        await new Promise((resolve) => {
+        // If initial stream grabbed another camera before labels were visible, switch to PhoneCam
+        let track = stream.getVideoTracks()[0];
+        if (
+          targetDevice &&
+          targetDevice.deviceId &&
+          track &&
+          track.getSettings().deviceId !== targetDevice.deviceId
+        ) {
+          stream.getTracks().forEach(t => t.stop());
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: targetDevice.deviceId } },
+            audio: false
+          });
+          track = stream.getVideoTracks()[0];
+        }
+
+        activeStream = stream;
+        const metadataReady = new Promise((resolve) => {
           videoEl.onloadedmetadata = () => resolve();
           setTimeout(resolve, 1500);
         });
+        videoEl.srcObject = stream;
+        await metadataReady;
 
-        const track = stream.getVideoTracks()[0];
         const settings = track.getSettings();
         const width = videoEl.videoWidth || settings.width || 0;
         const height = videoEl.videoHeight || settings.height || 0;
+        const trackLabel = track.label || '';
 
         const result = {
           success: true,
-          label: track.label || (targetDevice ? targetDevice.label : 'Unknown Camera'),
-          isPhoneCam: (track.label && track.label.toLowerCase().includes('phonecam')) || (targetDevice && targetDevice.label.toLowerCase().includes('phonecam')),
+          label: trackLabel || 'Unknown Camera',
+          isPhoneCam: trackLabel.toLowerCase().includes('phonecam') || trackLabel.toLowerCase().includes('virtual'),
           trackState: track.readyState,
           width: width,
           height: height,
           frameRate: settings.frameRate || 30,
-          deviceId: track.getSettings().deviceId
+          deviceId: settings.deviceId
         };
 
         infoEl.innerText = JSON.stringify(result, null, 2);

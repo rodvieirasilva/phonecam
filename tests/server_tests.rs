@@ -3,7 +3,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 use phonecam::config::AppConfig;
@@ -12,8 +12,7 @@ use phonecam::server::{AppState, create_router};
 
 fn setup_test_app() -> (axum::Router, Arc<AppState>) {
     let cfg = AppConfig::default();
-    let stream_mgr = Mutex::new(StreamManager::new(cfg));
-    let state = Arc::new(AppState { stream_mgr });
+    let state = Arc::new(AppState::new(StreamManager::new(cfg)));
     let router = create_router(state.clone());
     (router, state)
 }
@@ -183,7 +182,6 @@ async fn test_enable_tcpip_endpoint() {
     let request = Request::builder()
         .uri("/api/enable-tcpip")
         .method("POST")
-        .header("Content-Type", "application/json")
         .body(Body::empty())
         .unwrap();
 

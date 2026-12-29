@@ -14,7 +14,12 @@ depends=(
     'libadwaita'
     'ffmpeg'
 )
-makedepends=('cargo')
+makedepends=('cargo' 'pkgconf')
+backup=(
+    'etc/modules-load.d/v4l2loopback.conf'
+    'etc/modprobe.d/v4l2loopback.conf'
+    'etc/udev/rules.d/99-v4l2loopback.rules'
+)
 source=()
 sha256sums=()
 
@@ -40,10 +45,16 @@ package() {
     install -Dm644 "assets/phonecam.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/phonecam.png"
 
     # Kernel module autoload & non-root udev permissions
-    install -dm755 "$pkgdir/etc/modules-load.d" "$pkgdir/etc/modprobe.d" "$pkgdir/etc/udev/rules.d"
-    printf 'v4l2loopback\n' > "$pkgdir/etc/modules-load.d/v4l2loopback.conf"
-    printf 'options v4l2loopback devices=1 video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2\n' > "$pkgdir/etc/modprobe.d/v4l2loopback.conf"
-    printf 'KERNEL=="video*", SUBSYSTEM=="video4linux", ATTR{name}=="PhoneCam*", MODE="0666", GROUP="video"\nKERNEL=="video10", MODE="0666", GROUP="video"\n' > "$pkgdir/etc/udev/rules.d/99-v4l2loopback.rules"
+    install -Dm644 /dev/stdin "$pkgdir/etc/modules-load.d/v4l2loopback.conf" << 'EOF'
+v4l2loopback
+EOF
+    install -Dm644 /dev/stdin "$pkgdir/etc/modprobe.d/v4l2loopback.conf" << 'EOF'
+options v4l2loopback devices=1 video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2
+EOF
+    install -Dm644 /dev/stdin "$pkgdir/etc/udev/rules.d/99-v4l2loopback.rules" << 'EOF'
+KERNEL=="video*", SUBSYSTEM=="video4linux", ATTR{name}=="PhoneCam*", MODE="0666", GROUP="video"
+KERNEL=="video10", MODE="0666", GROUP="video"
+EOF
 
     # License
     install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

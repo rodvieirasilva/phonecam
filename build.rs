@@ -1,8 +1,17 @@
 use std::process::Command;
 
 fn main() {
-    if std::path::Path::new(".git/HEAD").exists() {
+    if let Ok(head) = std::fs::read_to_string(".git/HEAD") {
         println!("cargo:rerun-if-changed=.git/HEAD");
+        if let Some(ref_path) = head.trim().strip_prefix("ref: ") {
+            let full_ref = format!(".git/{ref_path}");
+            if std::path::Path::new(&full_ref).exists() {
+                println!("cargo:rerun-if-changed={full_ref}");
+            }
+            if std::path::Path::new(".git/packed-refs").exists() {
+                println!("cargo:rerun-if-changed=.git/packed-refs");
+            }
+        }
     }
 
     let git_sha = Command::new("git")

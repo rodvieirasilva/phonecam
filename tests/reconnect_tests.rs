@@ -1,5 +1,8 @@
 use phonecam::config::AppConfig;
 use phonecam::pipeline::{StreamManager, StreamState};
+use std::sync::Mutex;
+
+static PATH_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn test_stream_manager_standby_on_disconnect() {
@@ -31,6 +34,7 @@ fn test_stream_manager_standby_on_disconnect() {
 
 #[test]
 fn test_check_and_recover_transitions() {
+    let _guard = PATH_ENV_LOCK.lock().unwrap();
     let cfg = AppConfig {
         video_nr: 98,
         resolution: "1280x720".to_string(),
@@ -54,6 +58,7 @@ fn test_check_and_recover_transitions() {
 
 #[test]
 fn test_check_and_recover_deterministic_with_mock_adb() {
+    let _guard = PATH_ENV_LOCK.lock().unwrap();
     let tmp = std::env::temp_dir().join(format!("phonecam_mock_adb_{}", std::process::id()));
     let bin_dir = tmp.join("bin");
     let _ = std::fs::create_dir_all(&bin_dir);

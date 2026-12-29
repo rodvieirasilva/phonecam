@@ -131,10 +131,21 @@ impl UserStateConfig {
     /// Load user state configuration from disk (read-only unless migrating legacy `config.json`).
     pub fn load() -> Self {
         let path = Self::config_file_path();
-        if let Ok(data) = std::fs::read_to_string(&path)
-            && let Ok(cfg) = toml::from_str::<Self>(&data)
-        {
-            return cfg;
+        if let Ok(data) = std::fs::read_to_string(&path) {
+            match toml::from_str::<Self>(&data) {
+                Ok(cfg) => return cfg,
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to parse {}: {} (backing up corrupt config and using defaults)",
+                        path.display(),
+                        e
+                    );
+                    let backup = path.with_extension("toml.bak");
+                    if !backup.exists() {
+                        let _ = std::fs::copy(&path, &backup);
+                    }
+                }
+            }
         }
 
         let json_path = crate::util::config_dir().join("config.json");
@@ -149,11 +160,11 @@ impl UserStateConfig {
         toml::from_str(Self::template_str()).unwrap_or_default()
     }
 
-    /// Atomically persist user state configuration to disk.
+    /// Atomically persist user state configuration to disk with `0600` permissions.
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::config_file_path();
         let content = toml::to_string_pretty(self)?;
-        crate::util::write_file_atomic(&path, content.as_bytes())
+        crate::util::write_file_atomic_mode(&path, content.as_bytes(), 0o600)
     }
 
     pub fn remember_ip(&mut self, ip: &str) {

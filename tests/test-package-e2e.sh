@@ -14,6 +14,9 @@ cargo test --all-targets
 echo "==> Running Fake Phone E2E Test Suite..."
 cargo test --test fake_phone_e2e
 
+echo "==> Running Native GTK4 UI Test Suite..."
+./tests/test-ui.sh
+
 echo "==> Running Terminal TUI E2E Test Suite..."
 ./tests/test-tui-e2e.sh
 
@@ -29,12 +32,13 @@ echo "==> Running Browser WebRTC Virtual Camera E2E Suite..."
 echo "==> Running Cable Disconnect & Auto-Reconnect Fault Tolerance E2E..."
 ./tests/test-reconnect-e2e.sh
 
-echo "==> Running CLI E2E Tests..."
-./tests/test-e2e.sh
+echo "==> Running CLI, Assets & Structure E2E Tests..."
+PHONECAM_E2E_SKIP_SUBSUITES=1 ./tests/test-e2e.sh
 
 echo "==> Verifying Arch PKGBUILD syntax..."
-cd pkgbuild
-makepkg --verifysource || true
-cd ..
+bash -n pkgbuild/PKGBUILD
+if command -v makepkg >/dev/null 2>&1; then
+    (cd pkgbuild && makepkg --verifysource)
+fi
 
 echo "[PASS] All E2E & Package Tests Succeeded Cleanly!"

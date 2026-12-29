@@ -8,7 +8,12 @@ use crate::v4l2;
 
 pub use crate::config::build_runtime_config;
 
-pub fn init_logging(cli_level: Option<&str>, user_cfg: &UserStateConfig, is_tui: bool) {
+pub fn init_logging(
+    cli_level: Option<&str>,
+    cli_log_file: Option<&str>,
+    user_cfg: &UserStateConfig,
+    is_tui: bool,
+) {
     let resolved_level = cli_level
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -31,11 +36,25 @@ pub fn init_logging(cli_level: Option<&str>, user_cfg: &UserStateConfig, is_tui:
 
     // Never write tracing logs to stderr while the raw-mode TUI owns the screen
     if is_tui {
-        let log_path = user_cfg
-            .log_file
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
+        let log_path = cli_log_file
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var("PHONECAM_LOG_FILE")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+            .or_else(|| {
+                user_cfg
+                    .log_file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+            })
             .unwrap_or_else(crate::util::default_log_file);
         if let Some(parent) = log_path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -162,10 +181,41 @@ pub fn handle_one_shot(cli: &Cli, user_cfg: &UserStateConfig) -> Result<bool> {
     }
 
     if cli.detach {
-        println!("Detaching virtual webcam and terminating active streams...");
-        let _ = v4l2::detach_loopback_device(effective_video_nr);
-        println!("✓ Done.");
-        return Ok(true);
+        if !cli.json {
+            println!("Detaching virtual webcam and terminating active streams...");
+        }
+        match v4l2::detach_loopback_device(effective_video_nr) {
+            Ok(()) => {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "success": true,
+                            "video_nr": effective_video_nr,
+                            "video_device": format!("/dev/video{}", effective_video_nr),
+                        })
+                    );
+                } else {
+                    println!("✓ Done.");
+                }
+                return Ok(true);
+            }
+            Err(e) => {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "success": false,
+                            "video_nr": effective_video_nr,
+                            "error": e.to_string(),
+                        })
+                    );
+                } else {
+                    eprintln!("❌ Failed to detach virtual webcam: {}", e);
+                }
+                std::process::exit(1);
+            }
+        }
     }
 
     Ok(false)

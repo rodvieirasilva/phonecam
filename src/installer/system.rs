@@ -32,23 +32,29 @@ fn shell_single_quote(input: &str) -> String {
 }
 
 fn resolve_target_username() -> Result<String> {
-    let raw = std::env::var("SUDO_USER")
-        .ok()
-        .filter(|u| !u.is_empty() && u != "root")
-        .or_else(|| std::env::var("USER").ok().filter(|u| !u.is_empty()))
-        .or_else(|| {
-            Command::new("id")
-                .arg("-un")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        })
-        .ok_or_else(|| {
-            anyhow::anyhow!("Could not determine current username for system install")
-        })?;
+    let is_root = unsafe { libc::geteuid() } == 0;
+    let raw = if is_root {
+        std::env::var("SUDO_USER")
+            .ok()
+            .filter(|u| !u.is_empty() && u != "root")
+            .ok_or_else(|| {
+                anyhow::anyhow!("Refusing system install as root without a non-root SUDO_USER")
+            })?
+    } else {
+        Command::new("id")
+            .arg("-un")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|u| !u.is_empty())
+            .or_else(|| std::env::var("USER").ok().filter(|u| !u.is_empty()))
+            .ok_or_else(|| {
+                anyhow::anyhow!("Could not determine current username for system install")
+            })?
+    };
 
-    if !is_valid_unix_username(&raw) {
+    if raw == "root" || !is_valid_unix_username(&raw) {
         bail!("Refusing system install for invalid username '{}'", raw);
     }
     Ok(raw)
@@ -198,7 +204,13 @@ install -Dm440 -o root -g root "$TMP_SUDOERS" /etc/sudoers.d/phonecam-v4l2loopba
         }
         crate::util::run_elevated("bash", &[&script_path.to_string_lossy()])
             .context("System installation elevation failed")?;
-        let _ = fs::remove_file(user_desktop);
+        if fs::remove_file(user_desktop).is_ok()
+            && let Some(apps_dir) = user_desktop.parent()
+        {
+            let _ = Command::new("update-desktop-database")
+                .arg(apps_dir)
+                .status();
+        }
         Ok(())
     })();
 
@@ -213,12 +225,16 @@ pub(crate) fn uninstall_system_files() -> Result<()> {
         let sys_script = format!(
             r#"#!/usr/bin/env bash
 set -euo pipefail
-rm -f /usr/local/bin/phonecam /usr/bin/phonecam {helper}
+rm -f /usr/local/bin/phonecam {helper}
 rm -rf /usr/local/share/phonecam /usr/share/phonecam
 rm -f /usr/share/applications/phonecam.desktop
 rm -f /usr/share/icons/hicolor/scalable/apps/phonecam.svg
 rm -f /usr/share/icons/hicolor/512x512/apps/phonecam.png
 rm -f /etc/sudoers.d/phonecam-v4l2loopback
+rm -f /etc/modules-load.d/v4l2loopback.conf
+rm -f /etc/modprobe.d/v4l2loopback.conf
+rm -f /etc/udev/rules.d/99-v4l2loopback.rules
+udevadm control --reload-rules 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
 "#,

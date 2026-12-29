@@ -99,24 +99,26 @@ impl LocalApiClient {
         }
     }
 
+    fn host_header(&self) -> String {
+        crate::util::format_socket_addr(&self.host, self.port)
+    }
+
     pub fn get(&self, path: &str) -> Result<serde_json::Value, String> {
         let mut stream = self.connect()?;
+        let req_id = crate::util::generate_random_hex(8);
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {}:{}\r\n{}Connection: close\r\n\r\n",
-            self.host,
-            self.port,
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nX-Request-Id: {req_id}\r\n{}Connection: close\r\n\r\n",
+            self.host_header(),
             self.auth_header()
         );
         stream
             .write_all(req.as_bytes())
             .map_err(|e| e.to_string())?;
 
-        let mut resp = String::new();
-        stream
-            .read_to_string(&mut resp)
-            .map_err(|e| e.to_string())?;
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
 
-        parse_http_response(&resp)
+        parse_http_response_bytes(&resp)
     }
 
     pub fn post(
@@ -125,11 +127,14 @@ impl LocalApiClient {
         body: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
         let mut stream = self.connect()?;
-        let body_str = body.map(|b| b.to_string()).unwrap_or_default();
+        let req_id = crate::util::generate_random_hex(8);
+        let (content_type_hdr, body_str) = match body {
+            Some(b) => ("Content-Type: application/json\r\n", b.to_string()),
+            None => ("", String::new()),
+        };
         let req = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}:{}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            self.host,
-            self.port,
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nX-Request-Id: {req_id}\r\n{}{content_type_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            self.host_header(),
             self.auth_header(),
             body_str.len(),
             body_str
@@ -138,12 +143,10 @@ impl LocalApiClient {
             .write_all(req.as_bytes())
             .map_err(|e| e.to_string())?;
 
-        let mut resp = String::new();
-        stream
-            .read_to_string(&mut resp)
-            .map_err(|e| e.to_string())?;
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
 
-        parse_http_response(&resp)
+        parse_http_response_bytes(&resp)
     }
 
     /// Execute a POST request on a background thread and deliver the result on the GTK main loop.
@@ -173,11 +176,18 @@ impl LocalApiClient {
     }
 }
 
-/// Parse an HTTP/1.1 response, enforcing 2xx status codes and decoding chunked/plain JSON bodies.
+/// Parse an HTTP/1.1 response string, enforcing 2xx status codes and decoding chunked/plain JSON bodies.
 pub fn parse_http_response(raw: &str) -> Result<serde_json::Value, String> {
-    let Some((head, raw_body)) = raw.split_once("\r\n\r\n") else {
+    parse_http_response_bytes(raw.as_bytes())
+}
+
+/// Parse raw HTTP/1.1 response bytes safely across multi-byte UTF-8 chunk boundaries.
+pub fn parse_http_response_bytes(raw: &[u8]) -> Result<serde_json::Value, String> {
+    let Some(split_pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err("Invalid HTTP response (missing header separator)".to_string());
     };
+    let head = String::from_utf8_lossy(&raw[..split_pos]);
+    let raw_body = &raw[split_pos + 4..];
 
     let status_line = head.lines().next().unwrap_or("");
     let status_code: u16 = status_line
@@ -191,11 +201,12 @@ pub fn parse_http_response(raw: &str) -> Result<serde_json::Value, String> {
         lower.starts_with("transfer-encoding:") && lower.contains("chunked")
     });
 
-    let decoded_body = if is_chunked {
-        decode_chunked_body(raw_body)
+    let decoded_bytes = if is_chunked {
+        decode_chunked_bytes(raw_body)
     } else {
-        raw_body.to_string()
+        raw_body.to_vec()
     };
+    let decoded_body = String::from_utf8_lossy(&decoded_bytes);
 
     let trimmed = decoded_body.trim();
     if !(200..300).contains(&status_code) {
@@ -222,10 +233,11 @@ pub fn parse_http_response(raw: &str) -> Result<serde_json::Value, String> {
         .map_err(|e| format!("Invalid JSON response (HTTP {status_code}): {e}"))
 }
 
-fn decode_chunked_body(raw: &str) -> String {
-    let mut out = String::new();
+fn decode_chunked_bytes(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
     let mut rest = raw;
-    while let Some((size_line, after_size)) = rest.split_once("\r\n") {
+    while let Some(crlf) = rest.windows(2).position(|w| w == b"\r\n") {
+        let size_line = String::from_utf8_lossy(&rest[..crlf]);
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
         let Ok(size) = usize::from_str_radix(size_hex, 16) else {
             break;
@@ -233,12 +245,13 @@ fn decode_chunked_body(raw: &str) -> String {
         if size == 0 {
             break;
         }
+        let after_size = &rest[crlf + 2..];
         if after_size.len() < size {
-            out.push_str(after_size);
+            out.extend_from_slice(after_size);
             break;
         }
-        out.push_str(&after_size[..size]);
-        rest = after_size[size..].strip_prefix("\r\n").unwrap_or("");
+        out.extend_from_slice(&after_size[..size]);
+        rest = after_size[size..].strip_prefix(b"\r\n").unwrap_or_default();
     }
     out
 }

@@ -1,6 +1,6 @@
 use adw::prelude::*;
 
-use crate::config::{BuildInfo, UserStateConfig};
+use crate::config::{AppConfig, BuildInfo};
 
 pub struct CameraWidgets {
     pub btn_camera_rear: gtk4::Button,
@@ -16,7 +16,7 @@ pub struct CameraWidgets {
 
 pub fn build_camera_and_fx_groups(
     page: &adw::PreferencesPage,
-    initial_cfg: &UserStateConfig,
+    runtime_cfg: &AppConfig,
 ) -> CameraWidgets {
     // Camera Selection & Sensor Group
     let camera_group = adw::PreferencesGroup::builder()
@@ -29,7 +29,7 @@ pub fn build_camera_and_fx_groups(
         .subtitle("Select rear primary or front selfie camera")
         .build();
 
-    let is_facing_front = initial_cfg.facing == "front";
+    let is_facing_front = runtime_cfg.facing == "front";
     let btn_camera_rear = gtk4::Button::builder()
         .name("btn-camera-rear")
         .label("Rear (Back)")
@@ -79,7 +79,7 @@ pub fn build_camera_and_fx_groups(
         "3840x2160 (4K UHD)",
         "2560x1440 (2K QHD)",
     ]);
-    let initial_res_idx = match initial_cfg.resolution.as_str() {
+    let initial_res_idx = match runtime_cfg.resolution.as_str() {
         "1280x720" => 1,
         "3840x2160" => 2,
         "2560x1440" => 3,
@@ -100,10 +100,10 @@ pub fn build_camera_and_fx_groups(
         "1:1 Square (Avatar)",
         "Custom 1080p Center Cut",
     ]);
-    let initial_crop_idx = match initial_cfg
+    let initial_crop_idx = match runtime_cfg
         .crop
         .as_deref()
-        .or(initial_cfg.camera_ar.as_deref())
+        .or(runtime_cfg.camera_ar.as_deref())
     {
         Some("16:9") => 1,
         Some("4:3") => 2,
@@ -132,11 +132,11 @@ pub fn build_camera_and_fx_groups(
         "180° (Inverted)",
         "270° (Counter-Clockwise)",
     ]);
-    let initial_rot_idx = match initial_cfg.rotation {
+    let initial_rot_idx = match runtime_cfg.rotation {
         90 => 1,
         180 => 2,
         270 => 3,
-        _ if initial_cfg.flip_v => 2,
+        _ if runtime_cfg.flip_v => 2,
         _ => 0,
     };
     let combo_rotation = adw::ComboRow::builder()
@@ -153,21 +153,21 @@ pub fn build_camera_and_fx_groups(
         "switch-flip-h",
         "Mirror (Flip Horizontal)",
         "Natural webcam orientation",
-        initial_cfg.flip_h,
+        runtime_cfg.flip_h,
     );
     let switch_invert = add_switch_row(
         &fx_group,
         "switch-invert",
         "Invert Colors (Negative)",
         "Hardware ffmpeg color inversion filter",
-        initial_cfg.invert,
+        runtime_cfg.invert,
     );
     let switch_torch = add_switch_row(
         &fx_group,
         "switch-torch",
         "Camera Torch (Flashlight)",
         "Rear lens studio lighting",
-        initial_cfg.torch,
+        runtime_cfg.torch,
     );
     page.add(&fx_group);
 

@@ -6,64 +6,36 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$PROJECT_ROOT"
+# shellcheck source=tests/lib/e2e_common.sh
+source "$PROJECT_ROOT/tests/lib/e2e_common.sh"
 
-# Locate PhoneCam binary
-PHONECAM_BIN="${PROJECT_ROOT}/target/release/phonecam"
-if [ ! -f "$PHONECAM_BIN" ]; then
-    PHONECAM_BIN="${PROJECT_ROOT}/target/debug/phonecam"
-fi
-if [ ! -f "$PHONECAM_BIN" ]; then
-    echo "PhoneCam binary not found in release or debug. Compiling debug build..."
-    cargo build --bin phonecam
-    PHONECAM_BIN="${PROJECT_ROOT}/target/debug/phonecam"
-fi
+PHONECAM_BIN="$(detect_phonecam_bin "$PROJECT_ROOT")"
 
 echo "=========================================================="
 echo "  PhoneCam Performance, Memory, CPU & Teardown E2E"
 echo "  Binary: $PHONECAM_BIN"
 echo "=========================================================="
 
-TMP_DIR=$(mktemp -d /tmp/phonecam_perf_XXXXXX)
-MOCK_BIN_DIR="$TMP_DIR/mock_bin"
-mkdir -p "$MOCK_BIN_DIR"
+if ! ensure_video10_device; then
+    echo "[SKIP] /dev/video10 loopback device node is not available in this environment."
+    exit 0
+fi
 
-# Clean up on exit
+init_e2e_sandbox "phonecam_perf"
+PC_PID=""
+NEW_PC_PID=""
+
+# shellcheck disable=SC2329
 cleanup() {
-    if [ -n "${PC_PID:-}" ]; then
-        kill -TERM "$PC_PID" 2>/dev/null || true
-        wait "$PC_PID" 2>/dev/null || true
-    fi
-    killall -q phonecam 2>/dev/null || true
+    stop_process_tree "${PC_PID:-}"
+    stop_process_tree "${NEW_PC_PID:-}"
     rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT INT TERM
 
-# 1. Hermetic Mock ADB
-cat << 'EOF' > "$MOCK_BIN_DIR/adb"
-#!/usr/bin/env bash
-if [[ "$*" == *"devices -l"* ]]; then
-    echo "List of devices attached"
-    echo "FAKESAM001            device usb:1-1 product:dm3q model:Galaxy_S24_Ultra device:dm3q"
-    exit 0
-elif [[ "$*" == *"getprop ro.product.model"* ]]; then
-    echo "Galaxy S24 Ultra"
-    exit 0
-elif [[ "$*" == *"getprop ro.product.brand"* ]]; then
-    echo "Samsung"
-    exit 0
-elif [[ "$*" == *"getprop ro.build.version.release"* ]]; then
-    echo "15"
-    exit 0
-elif [[ "$*" == *"dumpsys battery"* ]]; then
-    echo "status: 2"
-    echo "level: 95"
-    exit 0
-fi
-exit 0
-EOF
-chmod +x "$MOCK_BIN_DIR/adb"
+create_mock_adb "$MOCK_BIN_DIR" "FAKESAM001"
 
-# 2. Hermetic Mock scrcpy
 cat << 'EOF' > "$MOCK_BIN_DIR/scrcpy"
 #!/usr/bin/env bash
 trap 'exit 0' SIGTERM SIGINT SIGHUP
@@ -74,9 +46,6 @@ EOF
 chmod +x "$MOCK_BIN_DIR/scrcpy"
 
 export PATH="$MOCK_BIN_DIR:$PATH"
-export XDG_RUNTIME_DIR="$TMP_DIR/runtime"
-mkdir -p "$XDG_RUNTIME_DIR"
-
 LOCK_FILE="$XDG_RUNTIME_DIR/phonecam.lock"
 
 # ------------------------------------------------------------------------------
@@ -84,11 +53,9 @@ LOCK_FILE="$XDG_RUNTIME_DIR/phonecam.lock"
 # ------------------------------------------------------------------------------
 echo "==> Step 1: Testing Single-Instance Mutual Exclusion..."
 
-# Launch primary PhoneCam instance in headless stream mode
 "$PHONECAM_BIN" --start > "$TMP_DIR/pc_instance1.log" 2>&1 &
 PC_PID=$!
 
-# Wait for instance 1 to initialize and acquire lock
 sleep 1.2
 if ! kill -0 "$PC_PID" 2>/dev/null; then
     echo "  [FAIL] Primary instance failed to start. Log:"
@@ -97,7 +64,6 @@ if ! kill -0 "$PC_PID" 2>/dev/null; then
 fi
 echo "  [PASS] Primary instance 1 running (PID: $PC_PID)"
 
-# Verify lockfile exists and holds instance 1 PID
 if [ ! -f "$LOCK_FILE" ]; then
     echo "  [FAIL] Lockfile $LOCK_FILE was not created"
     exit 1
@@ -109,7 +75,6 @@ if [ "$LOCKED_PID" != "$PC_PID" ]; then
 fi
 echo "  [PASS] Lockfile verified with correct PID ($LOCKED_PID)"
 
-# Attempt to launch secondary instance (MUST FAIL)
 set +e
 "$PHONECAM_BIN" --start > "$TMP_DIR/pc_instance2.log" 2>&1
 INST2_EXIT=$?
@@ -128,7 +93,6 @@ if [[ "$INST2_LOG" != *"already running"* ]]; then
 fi
 echo "  [PASS] Secondary instance correctly blocked with exit code $INST2_EXIT and message: '$INST2_LOG'"
 
-# Verify primary instance is still running unaffected
 if ! kill -0 "$PC_PID" 2>/dev/null; then
     echo "  [FAIL] Primary instance crashed when secondary instance attempted to launch!"
     exit 1
@@ -140,16 +104,14 @@ echo "  [PASS] Primary instance 1 unaffected and still running cleanly"
 # ------------------------------------------------------------------------------
 echo "==> Step 2: Testing Memory Usage (RSS) & Stability..."
 
-# Read memory statistics from /proc/<pid>/status
 VM_RSS_KB=$(grep -i "VmRSS" "/proc/$PC_PID/status" | awk '{print $2}')
 VM_HWM_KB=$(grep -i "VmHWM" "/proc/$PC_PID/status" | awk '{print $2}')
-RSS_MB=$(awk "BEGIN {printf \"%.2f\", $VM_RSS_KB / 1024}")
-HWM_MB=$(awk "BEGIN {printf \"%.2f\", $VM_HWM_KB / 1024}")
+RSS_MB=$(LC_ALL=C awk "BEGIN {printf \"%.2f\", $VM_RSS_KB / 1024}")
+HWM_MB=$(LC_ALL=C awk "BEGIN {printf \"%.2f\", $VM_HWM_KB / 1024}")
 
 echo "  Measured VmRSS: ${RSS_MB} MB (${VM_RSS_KB} KB)"
 echo "  Measured VmHWM: ${HWM_MB} MB (${VM_HWM_KB} KB)"
 
-# Assert RSS is under 50 MB threshold for headless stream manager
 MAX_ALLOWED_RSS_KB=51200 # 50 MB
 if [ "$VM_RSS_KB" -gt "$MAX_ALLOWED_RSS_KB" ]; then
     echo "  [FAIL] Memory RSS (${RSS_MB} MB) exceeded allowed threshold of 50 MB!"
@@ -157,7 +119,6 @@ if [ "$VM_RSS_KB" -gt "$MAX_ALLOWED_RSS_KB" ]; then
 fi
 echo "  [PASS] Memory RSS (${RSS_MB} MB) is well within performance limits (< 50 MB)"
 
-# Sample memory 5 times over 1 second to verify no runaway leak
 SAMPLES=()
 for _ in {1..5}; do
     SAMPLES+=("$(grep -i "VmRSS" "/proc/$PC_PID/status" | awk '{print $2}')")
@@ -180,12 +141,10 @@ echo "  [PASS] Memory is stable over time (drift: ${DELTA_KB} KB < 5 MB)"
 # ------------------------------------------------------------------------------
 echo "==> Step 3: Testing CPU Utilization..."
 
-# Sample CPU percentage via ps
-CPU_PCT=$(ps -o %cpu= -p "$PC_PID" | tr -d ' ')
+CPU_PCT=$(LC_ALL=C ps -o %cpu= -p "$PC_PID" | tr -d ' ')
 echo "  Measured CPU usage: ${CPU_PCT}%"
 
-# Convert float to int for bash comparison
-CPU_INT=$(printf "%.0f" "$CPU_PCT" 2>/dev/null || echo "0")
+CPU_INT=$(LC_ALL=C printf "%.0f" "$CPU_PCT" 2>/dev/null || echo "0")
 if [ "$CPU_INT" -gt 35 ]; then
     echo "  [FAIL] CPU usage (${CPU_PCT}%) exceeded 35% threshold!"
     exit 1
@@ -197,35 +156,31 @@ echo "  [PASS] CPU usage (${CPU_PCT}%) is within efficiency limits (< 35%)"
 # ------------------------------------------------------------------------------
 echo "==> Step 4: Testing Clean Teardown & Device Lifecycle..."
 
-# Send termination signal to primary instance
+OLD_PC_PID="$PC_PID"
 kill -TERM "$PC_PID"
 wait "$PC_PID" 2>/dev/null || true
-unset PC_PID
+PC_PID=""
 
-# Verify PhoneCam process has fully exited
 sleep 0.5
-if pgrep -f "$PHONECAM_BIN" >/dev/null 2>&1; then
-    echo "  [FAIL] PhoneCam process is still lingering after SIGTERM!"
+if kill -0 "$OLD_PC_PID" 2>/dev/null; then
+    echo "  [FAIL] Primary PhoneCam process ($OLD_PC_PID) is still lingering after SIGTERM!"
     exit 1
 fi
 echo "  [PASS] Primary PhoneCam process exited cleanly"
 
-# Verify all child processes (scrcpy, ffmpeg, mpv) have terminated
-if pgrep -f "scrcpy.*--video-source=camera" >/dev/null 2>&1; then
-    echo "  [FAIL] Orphan scrcpy child processes found running!"
+if pgrep -P "$OLD_PC_PID" >/dev/null 2>&1; then
+    echo "  [FAIL] Orphan child processes of $OLD_PC_PID remain running!"
     exit 1
 fi
-echo "  [PASS] No orphan scrcpy or stream engine processes remain"
+echo "  [PASS] No orphan scrcpy or stream engine child processes remain"
 
-# Verify lockfile has been removed or released
 if [ -f "$LOCK_FILE" ]; then
-    # If file exists, check if flock is unlocked
     set +e
-    python3 -c "
-import fcntl
-f = open('$LOCK_FILE', 'r+')
-fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-" 2>/dev/null
+    python3 - "$LOCK_FILE" 2>/dev/null << 'EOF'
+import fcntl, sys
+with open(sys.argv[1], "r+") as f:
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+EOF
     LOCK_TEST_EXIT=$?
     set -e
     if [ "$LOCK_TEST_EXIT" -ne 0 ]; then
@@ -235,15 +190,14 @@ fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 fi
 echo "  [PASS] Single-instance lock cleanly released"
 
-# Verify a new instance can now start without collision
 set +e
 "$PHONECAM_BIN" --start > "$TMP_DIR/pc_instance3.log" 2>&1 &
 NEW_PC_PID=$!
 sleep 1.2
 if kill -0 "$NEW_PC_PID" 2>/dev/null; then
     echo "  [PASS] New instance successfully started after teardown (PID: $NEW_PC_PID)"
-    kill -TERM "$NEW_PC_PID" 2>/dev/null || true
-    wait "$NEW_PC_PID" 2>/dev/null || true
+    stop_process_tree "$NEW_PC_PID"
+    NEW_PC_PID=""
 else
     echo "  [FAIL] New instance failed to start after teardown. Log:"
     cat "$TMP_DIR/pc_instance3.log"

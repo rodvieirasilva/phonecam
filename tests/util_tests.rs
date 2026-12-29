@@ -1,6 +1,7 @@
 use phonecam::util::{
-    create_secure_temp_dir, generate_random_hex, get_omarchy_accent, get_sudo_password, home_dir,
-    is_valid_unix_username, write_file_atomic,
+    create_secure_temp_dir, format_socket_addr, generate_random_hex, get_omarchy_accent,
+    get_sudo_password, home_dir, is_sudo_auth_refusal, is_valid_unix_username, write_file_atomic,
+    write_file_atomic_mode,
 };
 
 #[test]
@@ -55,5 +56,33 @@ fn test_generate_random_hex_and_secure_temp_dir_and_atomic_write() {
         "facing = \"front\"\n"
     );
 
+    let secret_file = dir.join("secret.toml");
+    write_file_atomic_mode(&secret_file, b"api_token = \"abc\"\n", 0o600).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&secret_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_format_socket_addr_and_sudo_refusal_classifier() {
+    assert_eq!(format_socket_addr("127.0.0.1", 41789), "127.0.0.1:41789");
+    assert_eq!(format_socket_addr("::1", 41789), "[::1]:41789");
+    assert_eq!(format_socket_addr("[::1]", 41789), "[::1]:41789");
+
+    assert!(is_sudo_auth_refusal("sudo: a password is required"));
+    assert!(is_sudo_auth_refusal(
+        "Sorry, user bob is not allowed to execute '/usr/bin/rmmod'"
+    ));
+    assert!(!is_sudo_auth_refusal(
+        "rmmod: ERROR: Module v4l2loopback is in use"
+    ));
 }

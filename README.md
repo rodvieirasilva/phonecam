@@ -143,7 +143,7 @@ sudo dnf install -y cargo rust pkg-config scrcpy android-tools v4l2loopback kern
 
 ### Why `sudo` is recommended during installation
 Running `sudo phonecam install` (or running `./phonecam install` and accepting the one-time desktop Polkit prompt) configures your system once so that daily streaming requires zero passwords:
-1. **Zero-Password Runtime Operation**: Creates `/etc/sudoers.d/phonecam-v4l2loopback`, granting passwordless rights strictly for `/usr/bin/modprobe v4l2loopback`, `/usr/bin/rmmod v4l2loopback`, and `/usr/bin/chmod 666 /dev/video*`. Because of this, **PhoneCam NEVER prompts you for a sudo password when starting or stopping the webcam!**
+1. **Zero-Password Runtime Operation**: Installs a root-owned helper `/usr/local/libexec/phonecam-v4l2-ctl` with fixed, wildcard-free subcommands (`load`, `unload`, `chmod` strictly on `/dev/video10`) and creates `/etc/sudoers.d/phonecam-v4l2loopback` (validated via `visudo -cf`) granting passwordless execution exclusively to those three commands. Because of this, **PhoneCam NEVER prompts you for a sudo password when starting or stopping the webcam!**
 2. **Kernel Module Auto-Loading**: Writes `/etc/modprobe.d/v4l2loopback.conf` (`exclusive_caps=1`) and `/etc/modules-load.d/v4l2loopback.conf` so `/dev/video10` automatically loads at boot and is recognized as a genuine capture device by Chromium, Brave, Zoom, Meet, and OBS.
 3. **Udev & Group Permissions**: Installs `/etc/udev/rules.d/99-v4l2loopback.rules` (`MODE="0666"`, `GROUP="video"`) and adds your user to the `video` group, guaranteeing unrestricted non-root access to `/dev/video10`.
 4. **Desktop Launcher & Icons**: Installs the binary to `/usr/local/bin/phonecam`, installs the application launcher to `/usr/share/applications/phonecam.desktop`, and updates the system icon cache.
@@ -247,13 +247,11 @@ PhoneCam persists all preferences (selected camera, resolution, rotation, flip, 
 An annotated template is provided in [`config.example.toml`](config.example.toml):
 
 ```toml
-# Default IP address and port for ADB over Wi-Fi
-last_ip = "192.168.1.50:5555"
+# Default IP address and port for ADB over Wi-Fi (empty by default so USB-only users skip LAN probing)
+last_ip = ""
 
 # List of remembered IP addresses
-saved_ips = [
-    "192.168.1.50:5555"
-]
+saved_ips = []
 
 # Camera facing: "back" or "front"
 facing = "back"

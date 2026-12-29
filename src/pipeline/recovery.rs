@@ -91,10 +91,11 @@ impl StreamManager {
         }
     }
 
-    /// Attempt to resume live streaming from standby; re-enters standby if startup fails transiently.
-    pub fn resume_from_standby(&mut self) {
+    /// Attempt to resume live streaming from standby; returns `true` on success.
+    /// Re-enters standby if startup fails transiently.
+    pub fn resume_from_standby(&mut self) -> bool {
         if self.state != StreamState::StandbyWaitingReconnect {
-            return;
+            return false;
         }
         info!("Phone reconnected! Exiting standby and resuming live stream...");
         self.exit_standby();
@@ -106,7 +107,9 @@ impl StreamManager {
                 e
             );
             let _ = self.enter_standby();
+            return false;
         }
+        true
     }
 
     /// Check health and perform automatic recovery when cable is reconnected.
@@ -114,7 +117,7 @@ impl StreamManager {
         match self.state {
             StreamState::Running => self.check_running_health(),
             StreamState::StandbyWaitingReconnect if probe_device_ready_for_reconnect() => {
-                self.resume_from_standby();
+                let _ = self.resume_from_standby();
             }
             _ => {}
         }

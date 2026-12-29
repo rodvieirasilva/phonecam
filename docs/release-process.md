@@ -9,11 +9,15 @@ This document outlines the step-by-step process for cutting a new release of **P
 Before cutting any release, every quality gate and test suite must pass 100% cleanly:
 
 ```bash
-# 1. Format & strict linter checks
-mise run check        # or: cargo fmt --check && cargo clippy --all-targets -- -D warnings
+# 1. Format, strict linter, shellcheck, actionlint & secret scan
+mise run check
 
-# 2. Unit & integration test suite
+# 1b. Dependency vulnerability audit
+mise run audit
+
+# 2. Unit, integration & GTK4 UI test suite
 mise run test         # or: cargo test --all-targets
+mise run test:ui      # or: ./tests/test-ui.sh
 
 # 3. Cross-compile optimized ARM64 binary
 mise run build:arm64
@@ -49,6 +53,7 @@ When incrementing the version (e.g. from `0.1.0` to `0.2.2`):
 | File | Field / Purpose | Verification |
 |---|---|---|
 | `Cargo.toml` | `[package] version = "X.Y.Z"` | Crates version |
+| `Cargo.lock` | `[[package]] name = "phonecam"` | Updated via `cargo update -w` / `cargo check` for `--locked` builds |
 | `src/cli.rs` | Uses `env!("CARGO_PKG_VERSION")` | `phonecam --version` matches |
 | `pkgbuild/PKGBUILD` | `pkgver=X.Y.Z`, `pkgrel=1` | Arch Linux packaging |
 | `src/ui/widgets.rs` | Uses `build_info()` | Window title: `PhoneCam vX.Y.Z` + Build Info row |

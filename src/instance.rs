@@ -74,15 +74,14 @@ impl SingleInstanceLock {
         })
     }
 
-    /// Determine the default lockfile path using XDG_RUNTIME_DIR or fallback to /tmp
+    /// Determine the default lockfile path using XDG_RUNTIME_DIR or fallback to XDG state dir
     pub fn default_lock_path() -> PathBuf {
-        match std::env::var_os("XDG_RUNTIME_DIR") {
-            Some(dir) => PathBuf::from(dir).join("phonecam.lock"),
-            None => {
-                let uid = unsafe { libc::getuid() };
-                PathBuf::from(format!("/tmp/phonecam-{}.lock", uid))
-            }
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+            && !dir.is_empty()
+        {
+            return PathBuf::from(dir).join("phonecam.lock");
         }
+        crate::util::state_dir().join("phonecam.lock")
     }
 
     /// Path of the acquired lock file
@@ -93,10 +92,11 @@ impl SingleInstanceLock {
 
 impl Drop for SingleInstanceLock {
     fn drop(&mut self) {
+        // Release flock without unlinking the path to avoid inode split-brain races
+        // between concurrent launchers opening old vs recreated lock files.
         let fd = self.file.as_raw_fd();
         unsafe {
             libc::flock(fd, libc::LOCK_UN);
         }
-        let _ = std::fs::remove_file(&self.path);
     }
 }

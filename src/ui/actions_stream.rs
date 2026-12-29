@@ -8,8 +8,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::config::{AppConfig, UserStateConfig};
 use crate::pipeline::spawn_preview_viewer;
 use crate::ui::client::LocalApiClient;
-use crate::ui::state::DynamicUiUpdater;
 use crate::ui::widgets::UiWidgets;
+
+fn replace_preview_child(
+    slot: &RefCell<Option<std::process::Child>>,
+    next: Option<std::process::Child>,
+    logs_row: Option<adw::ActionRow>,
+) {
+    if let Some(mut old) = slot.borrow_mut().take() {
+        let _ = old.kill();
+        let _ = old.wait();
+    }
+    if next.is_none()
+        && let Some(row) = logs_row
+    {
+        row.set_subtitle("Preview unavailable: install mpv or ffplay");
+    }
+    *slot.borrow_mut() = next;
+}
 
 pub fn wire_stream_and_preview_actions(
     ui: &UiWidgets,
@@ -17,8 +33,9 @@ pub fn wire_stream_and_preview_actions(
     api_client: &LocalApiClient,
     user_cfg: Rc<RefCell<UserStateConfig>>,
     is_streaming_state: Arc<AtomicBool>,
-    update_ui: DynamicUiUpdater,
+    trigger_poll: Rc<dyn Fn(bool)>,
 ) -> Rc<RefCell<Option<std::process::Child>>> {
+    let btn_action_weak = ui.btn_stream_action.downgrade();
     let combo_rot_weak = ui.combo_rotation.downgrade();
     let switch_fliph_weak = ui.switch_flip_h.downgrade();
     let switch_inv_weak = ui.switch_invert.downgrade();
@@ -32,19 +49,43 @@ pub fn wire_stream_and_preview_actions(
     let logs_row_weak = ui.logs_row.downgrade();
 
     let is_streaming = is_streaming_state.clone();
+    let action_in_flight = Arc::new(AtomicBool::new(false));
     let client = api_client.clone();
     let base_cfg = runtime_cfg.clone();
 
     let start_stop_handler: Rc<dyn Fn()> = Rc::new(move || {
+        if action_in_flight.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(btn) = btn_action_weak.upgrade() {
+            btn.set_sensitive(false);
+        }
+
         if is_streaming.load(Ordering::SeqCst) {
-            if let Err(err) = client.post("/api/stop", None) {
-                if let Some(row) = logs_row_weak.upgrade() {
-                    row.set_subtitle(&glib::markup_escape_text(&format!("Stop failed: {err}")));
+            let in_flight_cb = action_in_flight.clone();
+            let streaming_cb = is_streaming.clone();
+            let btn_cb = btn_action_weak.clone();
+            let logs_cb = logs_row_weak.clone();
+            let poll_cb = trigger_poll.clone();
+            client.post_async("/api/stop", None, move |res| {
+                in_flight_cb.store(false, Ordering::SeqCst);
+                if let Some(btn) = btn_cb.upgrade() {
+                    btn.set_sensitive(true);
                 }
-                return;
-            }
-            is_streaming.store(false, Ordering::SeqCst);
-            update_ui(false, "Connected", "");
+                match res {
+                    Ok(_) => {
+                        streaming_cb.store(false, Ordering::SeqCst);
+                        poll_cb(false);
+                    }
+                    Err(err) => {
+                        if let Some(row) = logs_cb.upgrade() {
+                            row.set_subtitle(&glib::markup_escape_text(&format!(
+                                "Stop failed: {err}"
+                            )));
+                        }
+                    }
+                }
+            });
             return;
         }
 
@@ -108,7 +149,6 @@ pub fn wire_stream_and_preview_actions(
             .as_deref()
             .and_then(|s| s.parse::<u32>().ok());
 
-        // Send only camera/stream fields matching StartStreamPayload DTO
         let payload = serde_json::json!({
             "facing": facing,
             "camera_id": camera_id,
@@ -124,34 +164,49 @@ pub fn wire_stream_and_preview_actions(
             "torch": torch,
         });
 
-        match client.post("/api/start", Some(&payload)) {
-            Ok(_) => {
-                is_streaming.store(true, Ordering::SeqCst);
-                update_ui(true, "Connected", "");
+        let in_flight_cb = action_in_flight.clone();
+        let streaming_cb = is_streaming.clone();
+        let btn_cb = btn_action_weak.clone();
+        let stream_row_cb = stream_row_weak.clone();
+        let logs_cb = logs_row_weak.clone();
+        let wifi_st_cb = wifi_status_weak.clone();
+        let poll_cb = trigger_poll.clone();
+        client.post_async("/api/start", Some(payload), move |res| {
+            in_flight_cb.store(false, Ordering::SeqCst);
+            if let Some(btn) = btn_cb.upgrade() {
+                btn.set_sensitive(true);
             }
-            Err(err) => {
-                is_streaming.store(false, Ordering::SeqCst);
-                if let Some(s_row) = stream_row_weak.upgrade() {
-                    s_row.set_title("STREAM START FAILED");
+            match res {
+                Ok(_) => {
+                    streaming_cb.store(true, Ordering::SeqCst);
+                    poll_cb(false);
                 }
-                let escaped = glib::markup_escape_text(&err);
-                if let Some(row) = logs_row_weak.upgrade() {
-                    row.set_subtitle(&escaped);
-                }
-                if let Some(st_row) = wifi_status_weak.upgrade() {
-                    st_row.set_subtitle(&escaped);
+                Err(err) => {
+                    streaming_cb.store(false, Ordering::SeqCst);
+                    if let Some(s_row) = stream_row_cb.upgrade() {
+                        s_row.set_title("STREAM START FAILED");
+                    }
+                    let escaped = glib::markup_escape_text(&err);
+                    if let Some(row) = logs_cb.upgrade() {
+                        row.set_subtitle(&escaped);
+                    }
+                    if let Some(st_row) = wifi_st_cb.upgrade() {
+                        st_row.set_subtitle(&escaped);
+                    }
                 }
             }
-        }
+        });
     });
 
     let ssh_clone = start_stop_handler.clone();
     ui.btn_stream_action.connect_clicked(move |_| ssh_clone());
 
     let preview_child: Rc<RefCell<Option<std::process::Child>>> = Rc::new(RefCell::new(None));
+    let preview_pending = Arc::new(AtomicBool::new(false));
     let pc = preview_child.clone();
     let preview_dev_path = runtime_cfg.video_device_path();
     let startup_wait_ms = runtime_cfg.startup_wait_ms;
+    let logs_for_preview = ui.logs_row.downgrade();
 
     ui.btn_preview.connect_clicked(move |_| {
         if let Some(mut child) = pc.borrow_mut().take()
@@ -162,17 +217,22 @@ pub fn wire_stream_and_preview_actions(
             return;
         }
         if is_streaming_state.load(Ordering::SeqCst) {
-            *pc.borrow_mut() = spawn_preview_viewer(&preview_dev_path);
-        } else {
+            let child = spawn_preview_viewer(&preview_dev_path);
+            replace_preview_child(&pc, child, logs_for_preview.upgrade());
+        } else if !preview_pending.swap(true, Ordering::SeqCst) {
             start_stop_handler();
             let pc_ref = pc.clone();
+            let pending_ref = preview_pending.clone();
             let dev_clone = preview_dev_path.clone();
             let streaming_ref = is_streaming_state.clone();
+            let logs_cb = logs_for_preview.clone();
             glib::timeout_add_local_once(
                 std::time::Duration::from_millis(startup_wait_ms),
                 move || {
+                    pending_ref.store(false, Ordering::SeqCst);
                     if streaming_ref.load(Ordering::SeqCst) {
-                        *pc_ref.borrow_mut() = spawn_preview_viewer(&dev_clone);
+                        let child = spawn_preview_viewer(&dev_clone);
+                        replace_preview_child(&pc_ref, child, logs_cb.upgrade());
                     }
                 },
             );

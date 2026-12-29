@@ -29,7 +29,7 @@ Agents modifying or extending PhoneCam must adhere to the following core invaria
    - The application must never panic on missing ADB devices; it must display clear, actionable guidance to the user.
 3. **Privilege Boundary Separation**:
    - The application itself runs as an unprivileged desktop user.
-   - Kernel module loading (`modprobe v4l2loopback`) and device node permissions (`chmod 666 /dev/video*`) are handled via passwordless sudoers rules (`/etc/sudoers.d/phonecam-v4l2loopback`) or `~/.credentials` fallback.
+   - Kernel module loading (`load`/`unload`) and `/dev/video10` permission updates (`chmod`) are handled via a root-owned fixed-subcommand helper `/usr/local/libexec/phonecam-v4l2-ctl` authorized in `/etc/sudoers.d/phonecam-v4l2loopback` (validated via `visudo -cf`) or opt-in `~/.credentials` fallback.
    - Never run the GUI or scrcpy as root.
 4. **Theme & Desktop Conformance**:
    - Always follow the Omarchy design guidelines: dark backgrounds (`#18181B`, `#27272A`), rounded corners (12px), and dynamic accent colors from `~/.local/state/omarchy/current/theme/colors.toml`.
@@ -48,8 +48,11 @@ phonecam/
 ├── Cargo.toml                # Rust crate dependencies and build profiles
 ├── Cargo.lock                # Committed lockfile for reproducible & --locked builds
 ├── build.rs                  # Compile-time Git SHA & UTC build timestamp injector
+├── mise.toml                 # Pinned linters, builds & test automation tasks
 ├── config.example.toml       # Template configuration file with all supported options
 ├── RELEASE.md                # Release, pre-flight gates & rollback runbook
+├── docs/
+│   └── release-process.md    # Detailed version bump & release checklist
 ├── assets/
 │   ├── icon.png              # Standard repo icon copy (512x512)
 │   ├── phonecam.svg          # Primary vector logo
@@ -62,6 +65,7 @@ phonecam/
 ├── scripts/
 │   └── capture-screenshot.sh # Pixel-perfect Wayland screenshot utility
 ├── src/
+│   ├── lib.rs                # Library crate root exporting domain modules
 │   ├── main.rs               # Entry point, mode dispatcher
 │   ├── commands.rs           # One-shot CLI handlers & logging setup
 │   ├── cli.rs                # CLI argument parser (Clap with Option overrides)
@@ -85,8 +89,9 @@ phonecam/
 │   │   ├── actions_wifi.rs   # Non-blocking wireless ADB pairing signal wiring
 │   │   ├── gtk_app.rs        # Application lifecycle, shortcuts & widget lookup
 │   │   └── theme.css         # GTK4 / Libadwaita Omarchy theme template
-│   └── util.rs               # XDG paths, atomic writes, secure temp dirs & elevation
+│   └── util/                 # XDG paths, atomic writes, CSPRNG, timeouts & elevation
 ├── tests/
+│   ├── lib/e2e_common.sh     # Shared E2E sandbox, binary & mock-ADB helpers
 │   ├── adb_tests.rs          # ADB device & camera parsing tests
 │   ├── cli_tests.rs          # CLI flag & parser tests
 │   ├── config_tests.rs       # Config defaults & serialization tests
@@ -95,6 +100,8 @@ phonecam/
 │   ├── instance_tests.rs     # Single-instance lock unit & lifecycle tests
 │   ├── pipeline_tests.rs     # Stream argument & lifecycle tests
 │   ├── server_tests.rs       # Axum REST API endpoint tests
+│   ├── server_security_tests.rs # Auth, CORS & DTO security tests
+│   ├── ui_client_tests.rs    # Local HTTP client & chunked response tests
 │   ├── ui_test.rs            # GTK4 / Libadwaita UI & widget click simulation tests
 │   ├── util_tests.rs         # Theme & environment utility tests
 │   ├── v4l2_tests.rs         # Device node & module tests
@@ -156,8 +163,8 @@ PhoneCam supports both [mise](https://mise.jdx.dev) tasks and direct Cargo comma
 
 ### Build & Check
 ```bash
-# Verify formatting and strict linter
-mise run check        # or: cargo fmt --check && cargo clippy --all-targets -- -D warnings
+# Verify formatting, strict linter, shellcheck, actionlint & secret scan
+mise run check        # runs rustfmt, clippy -D warnings, lint:sh, lint:ci & secrets
 
 # Compile debug build
 mise run build        # or: cargo build

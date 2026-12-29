@@ -26,9 +26,15 @@ detect_magick_bin() {
 
 ensure_video10_device() {
     if [ ! -c /dev/video10 ]; then
-        echo "==> Setting up /dev/video10 loopback device..."
-        sudo -n modprobe v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2 2>/dev/null || true
-        sudo -n chmod 666 /dev/video10 2>/dev/null || true
+        echo "==> Setting up /dev/video10 loopback device..." >&2
+        if [ -x /usr/local/libexec/phonecam-v4l2-ctl ]; then
+            sudo -n /usr/local/libexec/phonecam-v4l2-ctl load 2>/dev/null || true
+            sudo -n /usr/local/libexec/phonecam-v4l2-ctl chmod 2>/dev/null || true
+        fi
+        if [ ! -c /dev/video10 ]; then
+            sudo -n modprobe v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2 2>/dev/null || true
+            sudo -n chmod 666 /dev/video10 2>/dev/null || true
+        fi
     fi
     [ -c /dev/video10 ]
 }
@@ -40,11 +46,73 @@ detect_dejavu_font() {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" \
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf" \
         "/usr/share/fonts/dejavu/DejaVuSans.ttf" \
-        "/usr/share/fonts/TTF/DejaVuSans.ttf"; do
+        "/usr/share/fonts/TTF/DejaVuSans.ttf" \
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf" \
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf"; do
         if [ -f "$f" ]; then
             printf '%s\n' "$f"
             return 0
         fi
     done
+    if command -v fc-match >/dev/null 2>&1; then
+        f="$(fc-match sans-serif -f '%{file}\n' 2>/dev/null || true)"
+        if [ -n "$f" ] && [ -f "$f" ]; then
+            printf '%s\n' "$f"
+            return 0
+        fi
+    fi
     return 1
+}
+
+# Initialize an isolated temporary sandbox so E2E runs never read or mutate the user's real $HOME.
+# Sets TMP_DIR, MOCK_BIN_DIR and exports HOME, XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR, PHONECAM_LOG_FILE.
+init_e2e_sandbox() {
+    local prefix="$1"
+    local base_tmp="${TMPDIR:-/tmp}"
+    TMP_DIR="$(mktemp -d "${base_tmp}/${prefix}_XXXXXX")"
+    MOCK_BIN_DIR="$TMP_DIR/bin"
+    mkdir -p "$MOCK_BIN_DIR" "$TMP_DIR/home" "$TMP_DIR/config" "$TMP_DIR/state" "$TMP_DIR/runtime"
+    export HOME="$TMP_DIR/home"
+    export XDG_CONFIG_HOME="$TMP_DIR/config"
+    export XDG_STATE_HOME="$TMP_DIR/state"
+    export XDG_RUNTIME_DIR="$TMP_DIR/runtime"
+    export PHONECAM_LOG_FILE="$TMP_DIR/phonecam.log"
+}
+
+create_mock_adb() {
+    local bin_dir="$1"
+    local serial="${2:-FAKESAM001}"
+    cat << EOF > "$bin_dir/adb"
+#!/usr/bin/env bash
+if [[ "\$*" == *"devices -l"* ]]; then
+    echo "List of devices attached"
+    echo "${serial}            device usb:1-1 product:dm3q model:Galaxy_S24_Ultra device:dm3q"
+    exit 0
+elif [[ "\$*" == *"getprop ro.product.model"* ]]; then
+    echo "Galaxy S24 Ultra"
+    exit 0
+elif [[ "\$*" == *"getprop ro.product.brand"* ]]; then
+    echo "Samsung"
+    exit 0
+elif [[ "\$*" == *"getprop ro.build.version.release"* ]]; then
+    echo "15"
+    exit 0
+elif [[ "\$*" == *"dumpsys battery"* ]]; then
+    echo "status: 2"
+    echo "level: 95"
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "$bin_dir/adb"
+}
+
+stop_process_tree() {
+    local pid="$1"
+    if [ -z "$pid" ]; then
+        return 0
+    fi
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
 }

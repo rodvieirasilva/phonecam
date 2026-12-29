@@ -118,3 +118,29 @@ fn test_parse_scrcpy_cameras() {
     assert_eq!(cameras[1].resolution, "3648x2736");
     assert_eq!(cameras[1].zoom_range, "1, 4");
 }
+
+#[test]
+fn test_parse_adb_devices_prioritizes_connected_over_offline() {
+    let output = r#"
+List of devices attached
+192.168.1.50:5555      offline transport_id:1
+USBDEVICE01            device usb:1-1 model:Pixel_8 transport_id:2
+"#;
+    let (serial, status) = parse_adb_devices(output);
+    assert_eq!(serial, Some("USBDEVICE01".to_string()));
+    assert_eq!(status, DeviceStatus::Connected);
+
+    // Unknown states like recovery must not produce a fake serial with NotFound
+    let unknown = "List of devices attached\nRECSERIAL recovery\n";
+    let (s2, st2) = parse_adb_devices(unknown);
+    assert_eq!(s2, None);
+    assert_eq!(st2, DeviceStatus::NotFound);
+}
+
+#[test]
+fn test_parse_scrcpy_cameras_malformed_parens_does_not_panic() {
+    let malformed = "--camera-id=0 ) strange (back, 1920x1080)";
+    let cams = parse_scrcpy_cameras(malformed);
+    assert_eq!(cams.len(), 1);
+    assert_eq!(cams[0].resolution, "1920x1080");
+}

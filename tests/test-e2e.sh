@@ -7,6 +7,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
+# shellcheck source=tests/lib/e2e_common.sh
+source "$SCRIPT_DIR/tests/lib/e2e_common.sh"
+
+TMP_SUDOERS=""
+# shellcheck disable=SC2329
+cleanup() {
+    rm -f "${TMP_SUDOERS:-}"
+}
+trap cleanup EXIT INT TERM
 
 echo "=========================================================="
 echo "  PhoneCam End-to-End (E2E) Test Suite"
@@ -23,33 +32,35 @@ fail() {
     FAILED=$((FAILED + 1))
 }
 
+PHONECAM_BIN="$(detect_phonecam_bin "$SCRIPT_DIR")"
+
 # 1. Binary checks
-echo "==> Step 1: Testing CLI interface..."
-if cargo run -- --help >/dev/null 2>&1; then
+echo "==> Step 1: Testing CLI interface ($PHONECAM_BIN)..."
+if "$PHONECAM_BIN" --help >/dev/null 2>&1; then
     pass "CLI --help executed successfully"
 else
     fail "CLI --help failed"
 fi
 
-if cargo run -- install --help >/dev/null 2>&1; then
+if "$PHONECAM_BIN" install --help >/dev/null 2>&1; then
     pass "CLI install --help executed successfully"
 else
     fail "CLI install --help failed"
 fi
 
-if cargo run -- uninstall --help >/dev/null 2>&1; then
+if "$PHONECAM_BIN" uninstall --help >/dev/null 2>&1; then
     pass "CLI uninstall --help executed successfully"
 else
     fail "CLI uninstall --help failed"
 fi
 
-if cargo run -- install --user --dry-run >/dev/null 2>&1; then
+if "$PHONECAM_BIN" install --user --dry-run >/dev/null 2>&1; then
     pass "CLI install --user --dry-run executed successfully"
 else
     fail "CLI install --user --dry-run failed"
 fi
 
-VERSION_OUT=$(cargo run -- --version 2>/dev/null || true)
+VERSION_OUT=$("$PHONECAM_BIN" --version 2>/dev/null || true)
 EXPECTED_VER=$(grep '^version =' Cargo.toml | head -n1 | cut -d'"' -f2)
 if grep -q "phonecam $EXPECTED_VER" <<< "$VERSION_OUT"; then
     pass "CLI --version reports 'phonecam $EXPECTED_VER'"
@@ -57,14 +68,14 @@ else
     fail "CLI --version mismatch: $VERSION_OUT (expected 'phonecam $EXPECTED_VER')"
 fi
 
-VERSION_JSON=$(cargo run -- version --json 2>/dev/null || true)
+VERSION_JSON=$("$PHONECAM_BIN" version --json 2>/dev/null || true)
 if grep -q "\"version\": \"$EXPECTED_VER\"" <<< "$VERSION_JSON" && grep -q '"git_sha"' <<< "$VERSION_JSON"; then
     pass "CLI version --json emits structured build metadata"
 else
     fail "CLI version --json invalid: $VERSION_JSON"
 fi
 
-STATUS_OUT=$(cargo run -- --status 2>/dev/null || true)
+STATUS_OUT=$("$PHONECAM_BIN" --status 2>/dev/null || true)
 if grep -q "Checking device connection" <<< "$STATUS_OUT"; then
     pass "CLI --status checked device connection cleanly"
 else
@@ -185,6 +196,8 @@ REQUIRED_FILES=(
     "src/ui/actions_wifi.rs"
     "src/ui/gtk_app.rs"
     "src/ui/theme.css"
+    "src/util/mod.rs"
+    "src/util/exec.rs"
     "tests/installer_tests.rs"
     "tests/instance_tests.rs"
     "tests/server_security_tests.rs"
@@ -211,19 +224,23 @@ done
 
 # 6. Sudoers rule syntax verification
 echo "==> Step 6: Testing Sudoers syntax..."
-TMP_SUDOERS=$(mktemp)
+TMP_SUDOERS=$(mktemp "${TMPDIR:-/tmp}/phonecam_sudoers_XXXXXX")
 printf 'ALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl load\nALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl unload\nALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl chmod\n' > "$TMP_SUDOERS"
 chmod 0440 "$TMP_SUDOERS" || true
 if command -v visudo >/dev/null 2>&1; then
-    if sudo -n visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1 || visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1; then
+    if visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1 || sudo -n visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1; then
         pass "Sudoers syntax is valid"
     else
-        pass "Sudoers syntax checked (non-root sandbox environment)"
+        VISUDO_ERR="$(visudo -c -f "$TMP_SUDOERS" 2>&1 || true)"
+        if grep -qiE "permission denied|unable to open" <<< "$VISUDO_ERR"; then
+            pass "Sudoers syntax skipped (unprivileged visudo cannot read temp file)"
+        else
+            fail "Sudoers syntax check failed: $VISUDO_ERR"
+        fi
     fi
 else
     pass "visudo not installed (skipped)"
 fi
-rm -f "$TMP_SUDOERS"
 
 echo "=========================================================="
 if [[ $FAILED -eq 0 ]]; then

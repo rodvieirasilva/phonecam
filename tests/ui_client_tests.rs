@@ -58,3 +58,23 @@ fn test_parse_http_response_status_and_errors() {
     let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"success\":true}\r\n0\r\n\r\n";
     assert_eq!(parse_http_response(chunked).unwrap()["success"], true);
 }
+
+#[test]
+fn test_parse_http_response_bytes_multibyte_utf8_across_chunks() {
+    // Split the 3-byte UTF-8 bullet '●' (E2 97 8F) across two chunk boundaries
+    let body_bytes = "{\"msg\":\"● ok\"}".as_bytes();
+    let split = 9; // lands inside the 3-byte sequence of '●'
+    let chunk1 = &body_bytes[..split];
+    let chunk2 = &body_bytes[split..];
+    let mut raw = Vec::new();
+    raw.extend_from_slice(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+    raw.extend_from_slice(format!("{:x}\r\n", chunk1.len()).as_bytes());
+    raw.extend_from_slice(chunk1);
+    raw.extend_from_slice(b"\r\n");
+    raw.extend_from_slice(format!("{:x}\r\n", chunk2.len()).as_bytes());
+    raw.extend_from_slice(chunk2);
+    raw.extend_from_slice(b"\r\n0\r\n\r\n");
+
+    let parsed = phonecam::ui::client::parse_http_response_bytes(&raw).unwrap();
+    assert_eq!(parsed["msg"], "● ok");
+}

@@ -11,6 +11,12 @@ cd "$SCRIPT_DIR"
 echo "==> Building PhoneCam binary..."
 cargo build --release
 
+TMP_CAP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phonecam_cap_XXXXXX")"
+TMP_TUI=""
+export XDG_RUNTIME_DIR="$TMP_CAP_DIR/runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
+
+# shellcheck disable=SC2329
 cleanup() {
     if [ -n "${APP_PID:-}" ] && kill -0 "$APP_PID" 2>/dev/null; then
         kill -TERM "$APP_PID" 2>/dev/null || true
@@ -20,6 +26,7 @@ cleanup() {
         kill -TERM "$TUI_PID" 2>/dev/null || true
         wait "$TUI_PID" 2>/dev/null || true
     fi
+    rm -rf "${TMP_CAP_DIR:-}" "${TMP_TUI:-}"
 }
 trap cleanup EXIT INT TERM
 
@@ -31,6 +38,10 @@ target/release/phonecam &
 APP_PID=$!
 
 sleep 2
+if ! kill -0 "$APP_PID" 2>/dev/null; then
+    echo "Error: PhoneCam GUI failed to start or exited early." >&2
+    exit 1
+fi
 
 echo "==> Finding PhoneCam GUI window geometry via hyprctl..."
 GEO=$(python3 -c '
@@ -70,7 +81,7 @@ sleep 0.8
 # 2. Capture Terminal TUI Dashboard
 # ------------------------------------------------------------------------------
 echo "==> Step 2: Capturing Terminal TUI Dashboard..."
-TMP_TUI=$(mktemp -d /tmp/phonecam_tui_snap_XXXXXX)
+TMP_TUI="$(mktemp -d "${TMPDIR:-/tmp}/phonecam_tui_snap_XXXXXX")"
 MOCK_BIN="$TMP_TUI/bin"
 mkdir -p "$MOCK_BIN"
 
@@ -108,11 +119,8 @@ EOF
 chmod +x "$MOCK_BIN/scrcpy"
 
 RUN_SCRIPT="$TMP_TUI/run.sh"
-cat << EOF > "$RUN_SCRIPT"
-#!/usr/bin/env bash
-export PATH="$MOCK_BIN:\$PATH"
-exec "$SCRIPT_DIR/target/release/phonecam" --tui
-EOF
+printf '#!/usr/bin/env bash\nexport PATH=%q:"$PATH"\nexec %q --tui\n' \
+    "$MOCK_BIN" "$SCRIPT_DIR/target/release/phonecam" > "$RUN_SCRIPT"
 chmod +x "$RUN_SCRIPT"
 
 if command -v foot >/dev/null 2>&1; then

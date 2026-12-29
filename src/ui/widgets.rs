@@ -77,7 +77,7 @@ pub fn build_widgets(
         switch_flip_h,
         switch_invert,
         switch_torch,
-    } = build_camera_and_fx_groups(&page, initial_cfg);
+    } = build_camera_and_fx_groups(&page, runtime_cfg);
     let logs_row = build_logs_and_build_group(&page, &info);
 
     let content_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);

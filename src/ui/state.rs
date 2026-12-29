@@ -145,27 +145,30 @@ pub fn make_async_poller(
         move |status_opt: Option<serde_json::Value>, logs_opt: Option<serde_json::Value>| {
             if let Some(st) = status_opt {
                 if let Some(cams) = st.get("cameras").and_then(|c| c.as_array())
-                    && !cams.is_empty()
                     && let Some(combo) = combo_lens_weak.upgrade()
                 {
-                    let current_count = combo
+                    let saved_cam_id = user_cfg.borrow().camera_id.clone();
+                    let mut items = vec!["Default Camera".to_string()];
+                    let mut target_idx: u32 = 0;
+                    for (idx, c) in cams.iter().enumerate() {
+                        let cid = c["id"].as_u64().unwrap_or(0);
+                        let facing = c["facing"].as_str().unwrap_or("");
+                        let res = c["resolution"].as_str().unwrap_or("");
+                        if saved_cam_id.as_deref() == Some(&cid.to_string()) {
+                            target_idx = idx as u32 + 1;
+                        }
+                        items.push(format!("Camera {cid} ({facing}, {res})"));
+                    }
+                    let current_items: Vec<String> = combo
                         .model()
                         .and_then(|m| m.downcast::<gtk4::StringList>().ok())
-                        .map(|m| m.n_items())
-                        .unwrap_or(0);
-                    if current_count != cams.len() as u32 + 1 {
-                        let saved_cam_id = user_cfg.borrow().camera_id.clone();
-                        let mut items = vec!["Default Camera".to_string()];
-                        let mut target_idx: u32 = 0;
-                        for (idx, c) in cams.iter().enumerate() {
-                            let cid = c["id"].as_u64().unwrap_or(0);
-                            let facing = c["facing"].as_str().unwrap_or("");
-                            let res = c["resolution"].as_str().unwrap_or("");
-                            if saved_cam_id.as_deref() == Some(&cid.to_string()) {
-                                target_idx = idx as u32 + 1;
-                            }
-                            items.push(format!("Camera {cid} ({facing}, {res})"));
-                        }
+                        .map(|list| {
+                            (0..list.n_items())
+                                .filter_map(|i| list.string(i).map(|s| s.to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if current_items != items {
                         let refs: Vec<&str> = items.iter().map(|s| s.as_str()).collect();
                         // Guard with is_updating so set_model doesn't wipe saved camera_id
                         is_updating.store(true, Ordering::SeqCst);

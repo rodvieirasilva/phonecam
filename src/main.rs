@@ -8,18 +8,36 @@ use phonecam::{
     pipeline::recovery::probe_device_ready_for_reconnect,
     server::{AppState, create_router_with_auth},
     tui,
+    util::format_socket_addr,
 };
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tracing::info;
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().max(2))
+        .unwrap_or(2);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()
+        .context("Failed to initialize Tokio runtime")?;
+    rt.block_on(async_main())
+}
+
+async fn async_main() -> Result<()> {
     let cli = Cli::parse();
     let user_cfg = UserStateConfig::load();
     let is_tui = cli.tui && !cli.gui;
-    init_logging(cli.log_level.as_deref(), &user_cfg, is_tui);
+    init_logging(
+        cli.log_level.as_deref(),
+        cli.log_file.as_deref(),
+        &user_cfg,
+        is_tui,
+    );
 
     if handle_one_shot(&cli, &user_cfg)? {
         return Ok(());
@@ -42,6 +60,14 @@ async fn main() -> Result<()> {
             std::process::exit(1);
         }
     };
+
+    // Defense-in-depth panic hook ensuring virtual webcam teardown even on unexpected panic
+    let panic_video_nr = config.video_nr;
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = phonecam::v4l2::detach_loopback_device(panic_video_nr);
+        prev_hook(info);
+    }));
 
     if is_tui {
         let shutdown = spawn_signal_flag();
@@ -103,7 +129,7 @@ async fn run_headless(config: AppConfig) -> Result<()> {
             _ = tokio::signal::ctrl_c() => break,
             _ = term_sig.recv() => break,
             _ = hup_sig.recv() => break,
-            _ = tokio::time::sleep(tokio::time::Duration::from_millis(health_ms)) => {
+            _ = tokio::time::sleep(Duration::from_millis(health_ms)) => {
                 let _ = mgr.check_and_recover();
             }
         }
@@ -113,19 +139,15 @@ async fn run_headless(config: AppConfig) -> Result<()> {
 }
 
 async fn run_gui(config: AppConfig) -> Result<()> {
-    info!(
-        "Starting PhoneCam native GTK4 GUI on {}:{}",
-        config.bind_host, config.port
-    );
+    let bind_addr = format_socket_addr(&config.bind_host, config.port);
+    info!("Starting PhoneCam native GTK4 GUI on {}", bind_addr);
 
     let api_token = config.resolve_api_token();
     let auth_header = config.auth_header.clone();
-    let bind_addr = format!("{}:{}", config.bind_host, config.port);
     let cors_origins = config.cors_allowed_origins.clone();
     let health_ms = config.health_interval_ms.max(200);
 
-    let stream_mgr = Mutex::new(StreamManager::new(config.clone()));
-    let app_state = Arc::new(AppState { stream_mgr });
+    let app_state = Arc::new(AppState::new(StreamManager::new(config.clone())));
 
     let router = create_router_with_auth(
         app_state.clone(),
@@ -137,18 +159,35 @@ async fn run_gui(config: AppConfig) -> Result<()> {
         .await
         .with_context(|| format!("Failed to bind local IPC server to {}", bind_addr))?;
 
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
+        let _ = axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
     });
 
-    // Background health monitor probes ADB *outside* the stream_mgr mutex to avoid lock starvation
+    // Background health monitor with exponential backoff + Delay missed-tick behavior
     let app_state_health = app_state.clone();
     let health_handle = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(health_ms));
+        let mut interval = tokio::time::interval(Duration::from_millis(health_ms));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut consecutive_failures: u32 = 0;
+        let mut next_retry_at = Instant::now();
+
         loop {
             interval.tick().await;
+            if app_state_health.shutting_down.load(Ordering::SeqCst) {
+                break;
+            }
             let state = app_state_health.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let now = Instant::now();
+            let should_try_reconnect = now >= next_retry_at;
+            let outcome = tokio::task::spawn_blocking(move || {
+                if state.shutting_down.load(Ordering::SeqCst) {
+                    return None;
+                }
                 let in_standby = if let Ok(mut mgr) = state.stream_mgr.lock() {
                     mgr.check_running_health();
                     mgr.is_standby()
@@ -156,13 +195,36 @@ async fn run_gui(config: AppConfig) -> Result<()> {
                     false
                 };
                 if in_standby
+                    && should_try_reconnect
+                    && !state.shutting_down.load(Ordering::SeqCst)
                     && probe_device_ready_for_reconnect()
+                    && !state.shutting_down.load(Ordering::SeqCst)
                     && let Ok(mut mgr) = state.stream_mgr.lock()
                 {
-                    mgr.resume_from_standby();
+                    if state.shutting_down.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    return Some(mgr.resume_from_standby());
                 }
+                None
             })
-            .await;
+            .await
+            .ok()
+            .flatten();
+
+            match outcome {
+                Some(true) => {
+                    consecutive_failures = 0;
+                    next_retry_at = Instant::now();
+                }
+                Some(false) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1).min(4);
+                    let base_ms = 1000u64 << consecutive_failures; // 2s, 4s, 8s, 16s
+                    let jitter_ms = (std::process::id() as u64 * 37) % 400;
+                    next_retry_at = Instant::now() + Duration::from_millis(base_ms + jitter_ms);
+                }
+                None => {}
+            }
         }
     });
 
@@ -171,7 +233,10 @@ async fn run_gui(config: AppConfig) -> Result<()> {
     #[cfg(feature = "gui")]
     {
         info!("Launching native GTK4/Adwaita desktop window...");
-        let _ = phonecam::ui::run_desktop_ui_with_config(config, api_token, shutdown_flag.clone());
+        let flag = shutdown_flag.clone();
+        tokio::task::block_in_place(move || {
+            let _ = phonecam::ui::run_desktop_ui_with_config(config, api_token, flag);
+        });
     }
     #[cfg(not(feature = "gui"))]
     {
@@ -181,8 +246,11 @@ async fn run_gui(config: AppConfig) -> Result<()> {
         );
     }
 
+    // Signal shutdown first so in-flight HTTP/health tasks cannot start a new stream after stop()
+    app_state.shutting_down.store(true, Ordering::SeqCst);
     health_handle.abort();
-    server_handle.abort();
+    let _ = shutdown_tx.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(2), server_handle).await;
 
     if let Ok(mut mgr) = app_state.stream_mgr.lock() {
         let _ = mgr.stop();

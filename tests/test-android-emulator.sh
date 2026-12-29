@@ -7,6 +7,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
+# shellcheck source=tests/lib/e2e_common.sh
+source "$SCRIPT_DIR/tests/lib/e2e_common.sh"
 
 echo "=========================================================="
 echo "  PhoneCam Live Android Device & Emulator Test Suite"
@@ -43,29 +45,43 @@ echo "[OK] Detected Android Target:"
 echo "   Serial: $SERIAL"
 echo "   Model:  $BRAND $MODEL"
 
+PHONECAM_BIN="$(detect_phonecam_bin "$SCRIPT_DIR")"
+
 # 3. Test phonecam CLI status detection on live device
 echo "==> Step 1: Testing PhoneCam status inspection..."
-cargo run -- --status
+"$PHONECAM_BIN" --status
 
 # 4. Test camera enumeration on live device
 echo "==> Step 2: Testing camera listing via scrcpy..."
-cargo run -- --list-cameras || true
+"$PHONECAM_BIN" --list-cameras || true
 
 # 5. Test live virtual device streaming for 3 seconds
 echo "==> Step 3: Testing 3-second live streaming into /dev/video10..."
-if [[ -e /dev/video10 ]]; then
-    EMU_LOG="$(mktemp)"
-    trap 'rm -f "$EMU_LOG"' EXIT
-    # Start headless stream in background
-    cargo run -- --start --res 1280x720 > "$EMU_LOG" 2>&1 &
+if [[ -c /dev/video10 ]]; then
+    EMU_LOG="$(mktemp "${TMPDIR:-/tmp}/phonecam_emu_XXXXXX.log")"
+    STREAM_PID=""
+    # shellcheck disable=SC2329
+    cleanup() {
+        stop_process_tree "${STREAM_PID:-}"
+        rm -f "${EMU_LOG:-}"
+    }
+    trap cleanup EXIT INT TERM
+
+    "$PHONECAM_BIN" --start --res 1280x720 > "$EMU_LOG" 2>&1 &
     STREAM_PID=$!
 
     sleep 3
 
-    # Stop and detach
+    if ! kill -0 "$STREAM_PID" 2>/dev/null; then
+        echo "[FAIL] PhoneCam stream process exited prematurely!"
+        cat "$EMU_LOG"
+        exit 1
+    fi
+
     kill -SIGINT "$STREAM_PID" 2>/dev/null || true
     wait "$STREAM_PID" 2>/dev/null || true
-    cargo run -- --detach >/dev/null 2>&1 || true
+    STREAM_PID=""
+    "$PHONECAM_BIN" --detach >/dev/null 2>&1 || true
 
     echo "[OK] Live streaming verified without errors!"
 else

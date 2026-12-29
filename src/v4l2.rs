@@ -38,23 +38,39 @@ pub fn is_device_present(video_nr: u32) -> bool {
     Path::new(&path).exists()
 }
 
-fn elevate_chmod_device(video_nr: u32, dev_path: &str) {
-    if video_nr == DEFAULT_VIDEO_NR
-        && has_v4l2_helper()
-        && run_elevated(V4L2_HELPER_PATH, &["chmod"]).is_ok()
-    {
-        return;
+fn elevate_chmod_device(video_nr: u32, dev_path: &str) -> Result<String> {
+    if video_nr == DEFAULT_VIDEO_NR && has_v4l2_helper() {
+        return run_elevated(V4L2_HELPER_PATH, &["chmod"]);
     }
-    let _ = run_elevated("/usr/bin/chmod", &["666", dev_path]);
+    run_elevated("/usr/bin/chmod", &["666", dev_path])
 }
 
 fn elevate_unload_module() -> Result<String> {
-    if has_v4l2_helper()
-        && let Ok(out) = run_elevated(V4L2_HELPER_PATH, &["unload"])
-    {
-        return Ok(out);
+    if has_v4l2_helper() {
+        return run_elevated(V4L2_HELPER_PATH, &["unload"]);
     }
     run_elevated("/usr/bin/rmmod", &["v4l2loopback"])
+}
+
+fn ensure_device_writable(video_nr: u32, dev_path: &str, dev_buf: &Path) -> Result<()> {
+    if fs::OpenOptions::new().write(true).open(dev_buf).is_ok() {
+        return Ok(());
+    }
+    let chmod_res = elevate_chmod_device(video_nr, dev_path);
+    if fs::OpenOptions::new().write(true).open(dev_buf).is_ok() {
+        return Ok(());
+    }
+    match chmod_res {
+        Err(e) => anyhow::bail!(
+            "Virtual device {} is not writable and chmod failed: {}",
+            dev_path,
+            e
+        ),
+        Ok(_) => anyhow::bail!(
+            "Virtual device {} is still not writable after chmod 666",
+            dev_path
+        ),
+    }
 }
 
 /// Ensure that v4l2loopback is loaded and the video device is ready.
@@ -84,13 +100,8 @@ pub fn setup_loopback_device_with_buffers(
 
     if is_device_present(video_nr) {
         info!("Virtual video device {} already exists", dev_path);
-        if let Ok(file) = fs::OpenOptions::new().write(true).open(&dev_buf) {
-            drop(file);
-            set_as_default_camera();
-            return Ok(dev_buf);
-        }
-        elevate_chmod_device(video_nr, &dev_path);
-        set_as_default_camera();
+        ensure_device_writable(video_nr, &dev_path, &dev_buf)?;
+        set_as_default_camera_by_label(card_label);
         return Ok(dev_buf);
     }
 
@@ -140,43 +151,83 @@ pub fn setup_loopback_device_with_buffers(
         anyhow::bail!("Virtual device {} was not created after modprobe", dev_path);
     }
 
-    elevate_chmod_device(video_nr, &dev_path);
-    set_as_default_camera();
+    ensure_device_writable(video_nr, &dev_path, &dev_buf)?;
+    set_as_default_camera_by_label(card_label);
 
     info!("Virtual device {} initialized successfully", dev_path);
     Ok(dev_buf)
 }
 
-/// Automatically configure PhoneCam as the default camera in PipeWire / WirePlumber
-pub fn set_as_default_camera() {
-    if let Ok(output) = Command::new("wpctl").arg("status").output() {
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut in_sources = false;
-        for line in text.lines() {
-            if line.contains("Sources:") {
-                in_sources = true;
-                continue;
-            }
-            if in_sources
-                && (line.contains("Filters:")
-                    || line.contains("Streams:")
-                    || line.contains("Settings"))
-            {
-                break;
-            }
-            if in_sources && line.contains("PhoneCam") {
-                for part in line.split_whitespace() {
-                    let cleaned = part.trim_end_matches('.');
-                    if let Ok(id) = cleaned.parse::<u32>() {
-                        let _ = Command::new("wpctl")
-                            .args(["set-default", &id.to_string()])
-                            .output();
-                        break;
-                    }
+/// Parse `wpctl status` output to find the PipeWire Video Source node ID for `card_label`.
+pub fn parse_wpctl_video_source_id(text: &str, card_label: &str) -> Option<u32> {
+    let mut in_video = false;
+    let mut in_sources = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !line.starts_with(' ')
+            && !line.starts_with('\t')
+            && !line.starts_with('├')
+            && !line.starts_with('│')
+            && !line.starts_with('└')
+            && !trimmed.is_empty()
+        {
+            in_video = trimmed == "Video";
+            in_sources = false;
+            continue;
+        }
+        if !in_video {
+            continue;
+        }
+        if trimmed.contains("Sources:") {
+            in_sources = true;
+            continue;
+        }
+        if in_sources
+            && (trimmed.contains("Filters:")
+                || trimmed.contains("Streams:")
+                || trimmed.contains("Sinks:")
+                || trimmed.contains("Settings"))
+        {
+            in_sources = false;
+            continue;
+        }
+        if in_sources && (trimmed.contains(card_label) || trimmed.contains("PhoneCam")) {
+            for part in trimmed.split_whitespace() {
+                let cleaned = part.trim_end_matches('.');
+                if let Ok(id) = cleaned.parse::<u32>() {
+                    return Some(id);
                 }
             }
         }
     }
+    None
+}
+
+/// Automatically configure PhoneCam as the default camera in PipeWire / WirePlumber
+pub fn set_as_default_camera() {
+    set_as_default_camera_by_label(DEFAULT_CARD_LABEL);
+}
+
+/// Automatically configure the named virtual camera as the default camera in PipeWire / WirePlumber
+pub fn set_as_default_camera_by_label(card_label: &str) {
+    if let Ok(output) = Command::new("wpctl").arg("status").output() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(id) = parse_wpctl_video_source_id(&text, card_label) {
+            let _ = Command::new("wpctl")
+                .args(["set-default", &id.to_string()])
+                .output();
+        }
+    }
+}
+
+fn active_device_holders(dev_path: &str) -> Option<String> {
+    Command::new("fuser")
+        .arg(dev_path)
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// Safely unload the v4l2loopback module and detach the virtual device.
@@ -190,24 +241,30 @@ pub fn detach_loopback_device(video_nr: u32) -> Result<()> {
         return Ok(());
     }
 
-    let _ = Command::new("pkill")
-        .args(["-f", &format!("scrcpy.*--v4l2-sink={}", dev_path)])
-        .output();
-    let _ = Command::new("pkill")
-        .args(["-f", &format!("mpv.*PhoneCam Preview.*{}", dev_path)])
-        .output();
-    let _ = Command::new("pkill")
-        .args(["-f", &format!("ffplay.*PhoneCam Preview.*{}", dev_path)])
-        .output();
+    let patterns = [
+        format!("scrcpy.*--v4l2-sink={dev_path}($|[[:space:]])"),
+        format!("ffmpeg.*(negate|color=c=black).*{dev_path}($|[[:space:]])"),
+        format!("mpv.*PhoneCam Preview.*{dev_path}($|[[:space:]])"),
+        format!("ffplay.*PhoneCam Preview.*{dev_path}($|[[:space:]])"),
+    ];
+    for pat in &patterns {
+        let _ = Command::new("pkill").args(["-f", pat]).output();
+    }
 
-    if let Ok(out) = Command::new("fuser").arg(&dev_path).output() {
-        let pids = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !pids.is_empty() {
-            warn!(
-                "External consumer PIDs still holding {} ({}); skipping forceful kill",
-                dev_path, pids
-            );
+    // Give signalled PhoneCam processes a brief window to release /dev/videoN before rmmod
+    for _ in 0..10 {
+        if active_device_holders(&dev_path).is_none() {
+            break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    let holders = active_device_holders(&dev_path);
+    if let Some(ref pids) = holders {
+        warn!(
+            "External consumer PIDs still holding {} ({}); skipping forceful kill",
+            dev_path, pids
+        );
     }
 
     match elevate_unload_module() {
@@ -216,8 +273,12 @@ pub fn detach_loopback_device(video_nr: u32) -> Result<()> {
             Ok(())
         }
         Err(e) => {
-            warn!("rmmod v4l2loopback returned: {}", e);
-            Ok(())
+            if holders.is_some() || !is_module_loaded() {
+                warn!("rmmod v4l2loopback returned: {}", e);
+                Ok(())
+            } else {
+                Err(e).context("Failed to unload v4l2loopback kernel module")
+            }
         }
     }
 }

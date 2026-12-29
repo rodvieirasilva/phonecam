@@ -126,7 +126,7 @@ pub fn build_ui_window_with_config(
         &api_client,
         user_cfg.clone(),
         is_streaming_state,
-        update_ui,
+        trigger_poll.clone(),
     );
     wire_settings_and_wifi_actions(&ui, &runtime_cfg, &api_client, user_cfg, is_updating);
 
@@ -148,20 +148,42 @@ pub fn build_ui_window_with_config(
     let key_controller = gtk4::EventControllerKey::new();
     let win_weak_key = ui.window.downgrade();
     let btn_action_key = ui.btn_stream_action.downgrade();
-    key_controller.connect_key_pressed(move |_controller, key, _keycode, _modifier| match key {
-        gtk4::gdk::Key::Escape | gtk4::gdk::Key::q => {
-            if let Some(win) = win_weak_key.upgrade() {
-                win.close();
+    key_controller.connect_key_pressed(move |_controller, key, _keycode, modifier| {
+        let has_accel = modifier.intersects(
+            gtk4::gdk::ModifierType::CONTROL_MASK
+                | gtk4::gdk::ModifierType::ALT_MASK
+                | gtk4::gdk::ModifierType::SUPER_MASK,
+        );
+        let focus_is_editable = win_weak_key
+            .upgrade()
+            .and_then(|w| gtk4::prelude::GtkWindowExt::focus(&w))
+            .is_some_and(|w| w.is::<gtk4::Editable>());
+
+        match key {
+            gtk4::gdk::Key::Escape => {
+                if let Some(win) = win_weak_key.upgrade() {
+                    if focus_is_editable {
+                        gtk4::prelude::GtkWindowExt::set_focus(&win, gtk4::Widget::NONE);
+                    } else {
+                        win.close();
+                    }
+                }
+                glib::Propagation::Stop
             }
-            glib::Propagation::Stop
-        }
-        gtk4::gdk::Key::space => {
-            if let Some(btn) = btn_action_key.upgrade() {
-                btn.emit_clicked();
+            gtk4::gdk::Key::q if !has_accel && !focus_is_editable => {
+                if let Some(win) = win_weak_key.upgrade() {
+                    win.close();
+                }
+                glib::Propagation::Stop
             }
-            glib::Propagation::Stop
+            gtk4::gdk::Key::space if !has_accel && !focus_is_editable => {
+                if let Some(btn) = btn_action_key.upgrade() {
+                    btn.emit_clicked();
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
         }
-        _ => glib::Propagation::Proceed,
     });
     ui.window.add_controller(key_controller);
 
@@ -176,8 +198,8 @@ pub fn build_ui_window_with_config(
         let _ = &theme_monitors;
         if let Some(mut child) = preview_child.borrow_mut().take() {
             let _ = child.kill();
+            let _ = child.wait();
         }
-        let _ = api_client.post("/api/stop", None);
         glib::Propagation::Proceed
     });
 

@@ -38,52 +38,77 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
     }
 
     use axum::routing::{get, post};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let mock_streaming = Arc::new(AtomicBool::new(false));
+    let rot_hits = Arc::new(AtomicUsize::new(0));
+    let disconnect_hits = Arc::new(AtomicUsize::new(0));
+
+    let st_for_status = mock_streaming.clone();
+    let st_for_start = mock_streaming.clone();
+    let st_for_stop = mock_streaming.clone();
+    let rot_for_route = rot_hits.clone();
+    let disc_for_route = disconnect_hits.clone();
+
     let app = axum::Router::new()
         .route(
             "/api/status",
-            get(|| async {
-                axum::Json(serde_json::json!({
-                    "is_streaming": false,
-                    "device": {
-                        "status": "Connected",
-                        "brand": "Google",
-                        "model": "Pixel 8",
-                        "serial": "RQCWC0370LW",
-                        "battery_percent": 88,
-                        "is_charging": true
-                    },
-                    "cameras": [
-                        { "id": 0, "facing": "back", "resolution": "1920x1080", "zoom_range": "1.0x" },
-                        { "id": 1, "facing": "front", "resolution": "1920x1080", "zoom_range": "1.0x" }
-                    ],
-                    "config": {
-                        "facing": "back",
-                        "resolution": "1920x1080",
-                        "fps": 30,
-                        "flip_h": false,
-                        "flip_v": false,
-                        "invert": false,
-                        "torch": false,
-                        "preview": false
-                    }
-                }))
+            get(move || {
+                let is_on = st_for_status.load(Ordering::SeqCst);
+                async move {
+                    axum::Json(serde_json::json!({
+                        "is_streaming": is_on,
+                        "device": {
+                            "status": "Connected",
+                            "brand": "Google",
+                            "model": "Pixel 8",
+                            "serial": "RQCWC0370LW",
+                            "battery_percent": 88,
+                            "is_charging": true
+                        },
+                        "cameras": [
+                            { "id": 0, "facing": "back", "resolution": "1920x1080", "zoom_range": "1.0x" },
+                            { "id": 1, "facing": "front", "resolution": "1920x1080", "zoom_range": "1.0x" }
+                        ],
+                        "config": {
+                            "facing": "back",
+                            "resolution": "1920x1080",
+                            "fps": 30,
+                            "flip_h": false,
+                            "flip_v": false,
+                            "invert": false,
+                            "torch": false,
+                            "preview": false
+                        }
+                    }))
+                }
             }),
         )
         .route(
             "/api/start",
-            post(|| async { axum::Json(serde_json::json!({ "success": true })) }),
+            post(move || {
+                st_for_start.store(true, Ordering::SeqCst);
+                async { axum::Json(serde_json::json!({ "success": true })) }
+            }),
         )
         .route(
             "/api/stop",
-            post(|| async { axum::Json(serde_json::json!({ "success": true })) }),
+            post(move || {
+                st_for_stop.store(false, Ordering::SeqCst);
+                async { axum::Json(serde_json::json!({ "success": true })) }
+            }),
         )
         .route(
             "/api/toggle-flip-h",
             post(|| async { axum::Json(serde_json::json!({ "success": true })) }),
         )
         .route(
-            "/api/toggle-flip-v",
-            post(|| async { axum::Json(serde_json::json!({ "success": true })) }),
+            "/api/set-rotation",
+            post(move || {
+                rot_for_route.fetch_add(1, Ordering::SeqCst);
+                async { axum::Json(serde_json::json!({ "success": true })) }
+            }),
         )
         .route(
             "/api/toggle-invert",
@@ -104,6 +129,13 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
         .route(
             "/api/connect-wifi",
             post(|| async { axum::Json(serde_json::json!({ "success": true, "message": "connected" })) }),
+        )
+        .route(
+            "/api/disconnect-wifi",
+            post(move || {
+                disc_for_route.fetch_add(1, Ordering::SeqCst);
+                async { axum::Json(serde_json::json!({ "success": true, "message": "disconnected" })) }
+            }),
         )
         .route(
             "/api/enable-tcpip",
@@ -232,9 +264,26 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
     btn_wifi_connect.emit_clicked();
     btn_wifi_tcpip.emit_clicked();
 
-    // 7. Simulate Stream start & stop (checking sensitivity state transitions)
+    let pump_until = |pred: &dyn Fn() -> bool| {
+        let ctx = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            while ctx.iteration(false) {}
+            if pred() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        while ctx.iteration(false) {}
+        pred()
+    };
+
+    // 7. Simulate Stream start & stop (async non-blocking flow + sensitivity transitions)
     btn_stream.emit_clicked();
-    assert_eq!(btn_stream.label().as_deref(), Some("Stop & Detach"));
+    assert!(
+        pump_until(&|| btn_stream.label().as_deref() == Some("Stop & Detach")),
+        "btn_stream should transition to Stop & Detach"
+    );
     assert_eq!(stream_status.title(), "● VIRTUAL CAMERA ACTIVE");
     assert!(!combo_res.is_sensitive());
     assert!(!combo_crop.is_sensitive());
@@ -243,9 +292,16 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
     assert!(!btn_camera_front.is_sensitive());
     assert!(!btn_wifi_connect.is_sensitive());
     assert!(!btn_wifi_tcpip.is_sensitive());
+    assert!(
+        rot_hits.load(Ordering::SeqCst) >= 1,
+        "/api/set-rotation must have been invoked"
+    );
 
     btn_stream.emit_clicked();
-    assert_eq!(btn_stream.label().as_deref(), Some("Start Webcam"));
+    assert!(
+        pump_until(&|| btn_stream.label().as_deref() == Some("Start Webcam")),
+        "btn_stream should transition back to Start Webcam"
+    );
     assert_eq!(stream_status.title(), "VIRTUAL CAMERA OFFLINE");
     assert!(combo_res.is_sensitive());
     assert!(combo_crop.is_sensitive());
@@ -259,9 +315,17 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
     // 9. Simulate Refresh button click
     btn_refresh.emit_clicked();
 
-    // Run pending GLib events
+    // Drain remaining GLib events
     let ctx = glib::MainContext::default();
     while ctx.iteration(false) {}
+
+    // Verify /api/disconnect-wifi works cleanly with LocalApiClient::post(_, None) (no Content-Type)
+    let disc_res = http_post(port, "/api/disconnect-wifi", None);
+    assert!(
+        disc_res.is_ok(),
+        "disconnect-wifi without body must succeed"
+    );
+    assert_eq!(disconnect_hits.load(Ordering::SeqCst), 1);
 
     // 10. Verify TOML config persistence on disk
     let config_path = test_dir.join(".config/phonecam/config.toml");

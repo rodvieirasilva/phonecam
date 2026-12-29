@@ -3,10 +3,11 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
 };
+use std::sync::atomic::Ordering;
 
 use super::{RouterState, StartStreamPayload, StatusQuery, StatusResponse};
 use crate::adb::{DeviceInfo, DeviceStatus, detect_device, list_cameras};
-use crate::config::{BuildInfo, build_info};
+use crate::config::{AppConfig, BuildInfo, build_info};
 use crate::pipeline::StreamState;
 use crate::util::get_omarchy_accent;
 use crate::v4l2::is_device_present;
@@ -69,14 +70,18 @@ pub(crate) async fn get_status(
             });
             match cached {
                 Some(cams) => cams,
-                None => {
-                    let fetched = list_cameras(Some(&device.serial)).unwrap_or_default();
-                    if let Ok(mut guard) = cache.lock() {
-                        guard.serial = Some(device.serial.clone());
-                        guard.cameras = fetched.clone();
+                None => match list_cameras(Some(&device.serial)) {
+                    Ok(fetched) => {
+                        if !fetched.is_empty()
+                            && let Ok(mut guard) = cache.lock()
+                        {
+                            guard.serial = Some(device.serial.clone());
+                            guard.cameras = fetched.clone();
+                        }
+                        fetched
                     }
-                    fetched
-                }
+                    Err(_) => Vec::new(),
+                },
             }
         } else {
             if let Ok(mut guard) = cache.lock() {
@@ -104,28 +109,22 @@ pub(crate) async fn get_status(
     Ok(Json(resp))
 }
 
-pub(crate) async fn start_stream(
-    State(state): State<RouterState>,
-    Json(payload): Json<StartStreamPayload>,
-) -> ApiResult {
-    let base_cfg = state
-        .app
-        .stream_mgr
-        .lock()
-        .map_err(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "Stream lock poisoned"))?
-        .current_config()
-        .clone();
-
-    let mut config = base_cfg;
-    if let Some(facing) = payload.facing {
-        config.facing = facing;
+fn apply_start_payload(config: &mut AppConfig, payload: &StartStreamPayload) {
+    if let Some(ref facing) = payload.facing {
+        config.facing = facing.clone();
     }
-    config.camera_id = payload.camera_id;
-    if let Some(res) = payload.resolution {
-        config.resolution = res;
+    if let Some(cam_id) = payload.camera_id {
+        config.camera_id = cam_id;
     }
-    config.camera_ar = payload.camera_ar;
-    config.crop = payload.crop;
+    if let Some(ref res) = payload.resolution {
+        config.resolution = res.clone();
+    }
+    if let Some(ref ar) = payload.camera_ar {
+        config.camera_ar = ar.clone();
+    }
+    if let Some(ref crop) = payload.crop {
+        config.crop = crop.clone();
+    }
     if let Some(fps) = payload.fps {
         config.fps = fps;
     }
@@ -147,17 +146,39 @@ pub(crate) async fn start_stream(
     if let Some(torch) = payload.torch {
         config.torch = torch;
     }
+}
 
-    if let Err(e) = config.validate() {
+pub(crate) async fn start_stream(
+    State(state): State<RouterState>,
+    Json(payload): Json<StartStreamPayload>,
+) -> ApiResult {
+    if state.app.shutting_down.load(Ordering::SeqCst) {
+        return Err(json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+        ));
+    }
+
+    let mut preview_cfg = state
+        .app
+        .stream_mgr
+        .lock()
+        .map_err(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "Stream lock poisoned"))?
+        .current_config()
+        .clone();
+
+    apply_start_payload(&mut preview_cfg, &payload);
+    if let Err(e) = preview_cfg.validate() {
         return Err(json_err(StatusCode::BAD_REQUEST, e.to_string()));
     }
 
-    let wifi_settle_ms = config.wifi_settle_ms;
+    let wifi_settle_ms = preview_cfg.wifi_settle_ms;
     let app = state.app.clone();
 
     let result = tokio::task::spawn_blocking(move || {
         // Perform ADB Wi-Fi auto-connect outside the stream_mgr mutex
-        if let Ok(dev) = detect_device()
+        if !app.shutting_down.load(Ordering::SeqCst)
+            && let Ok(dev) = detect_device()
             && dev.status == DeviceStatus::NotFound
         {
             let ucfg = crate::config::UserStateConfig::load();
@@ -170,7 +191,14 @@ pub(crate) async fn start_stream(
             .stream_mgr
             .lock()
             .map_err(|_| anyhow::anyhow!("Stream manager state lock poisoned"))?;
-        mgr.start(config)
+        if app.shutting_down.load(Ordering::SeqCst) {
+            anyhow::bail!("Server is shutting down");
+        }
+        // Re-merge against latest config so concurrent toggles/facing updates are preserved
+        let mut merged = mgr.current_config().clone();
+        apply_start_payload(&mut merged, &payload);
+        merged.validate()?;
+        mgr.start(merged)
     })
     .await
     .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

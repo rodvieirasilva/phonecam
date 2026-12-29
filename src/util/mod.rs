@@ -1,8 +1,11 @@
+pub mod exec;
+
 use anyhow::{Context, Result};
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+
+pub use exec::{is_sudo_auth_refusal, run_command_with_timeout, run_elevated};
 
 /// Get the user's home directory without hardcoding any personal path.
 pub fn home_dir() -> PathBuf {
@@ -10,7 +13,8 @@ pub fn home_dir() -> PathBuf {
 }
 
 fn dirs_home() -> Option<PathBuf> {
-    if let Ok(sudo_user) = std::env::var("SUDO_USER")
+    if unsafe { libc::geteuid() } == 0
+        && let Ok(sudo_user) = std::env::var("SUDO_USER")
         && !sudo_user.is_empty()
         && sudo_user != "root"
         && is_valid_unix_username(&sudo_user)
@@ -54,6 +58,16 @@ pub fn default_log_file() -> PathBuf {
     state_dir().join("phonecam.log")
 }
 
+/// Format a host and port as a valid socket/HTTP Host address, bracketing IPv6 literals.
+pub fn format_socket_addr(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{trimmed}]:{port}")
+    } else {
+        format!("{trimmed}:{port}")
+    }
+}
+
 /// Validate a POSIX/Linux username to prevent shell or sudoers injection.
 pub fn is_valid_unix_username(name: &str) -> bool {
     if name.is_empty() || name.len() > 32 {
@@ -69,16 +83,45 @@ pub fn is_valid_unix_username(name: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
+/// Fill `buf` from the kernel CSPRNG via `getrandom(2)` (FD-free on Linux).
+fn fill_os_random(buf: &mut [u8]) -> bool {
+    let mut offset = 0;
+    while offset < buf.len() {
+        let ret = unsafe {
+            libc::getrandom(
+                buf[offset..].as_mut_ptr().cast::<libc::c_void>(),
+                buf.len() - offset,
+                0,
+            )
+        };
+        if ret > 0 {
+            offset += ret as usize;
+        } else if ret < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return false;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 /// Generate a cryptographically random lowercase hex string of `num_bytes * 2` chars.
 pub fn generate_random_hex(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
+    if fill_os_random(&mut buf) {
+        return buf.iter().map(|b| format!("{b:02x}")).collect();
+    }
     if let Ok(mut f) = fs::File::open("/dev/urandom")
         && f.read_exact(&mut buf).is_ok()
     {
         return buf.iter().map(|b| format!("{b:02x}")).collect();
     }
 
-    // Fallback using timestamp + pid if /dev/urandom is unavailable
+    // Last-resort fallback only if both getrandom(2) and /dev/urandom fail
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -112,6 +155,18 @@ pub fn create_secure_temp_dir(prefix: &str) -> Result<PathBuf> {
 
 /// Atomically write bytes to a file by writing to a sibling temp file and renaming.
 pub fn write_file_atomic(path: &Path, content: &[u8]) -> Result<()> {
+    write_file_atomic_inner(path, content, None)
+}
+
+/// Atomically write bytes to a file with explicit POSIX file permissions (e.g., `0o600` or `0o755`).
+pub fn write_file_atomic_mode(path: &Path, content: &[u8], mode: u32) -> Result<()> {
+    write_file_atomic_inner(path, content, Some(mode))
+}
+
+fn write_file_atomic_inner(path: &Path, content: &[u8], mode: Option<u32>) -> Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("Invalid target path without parent: {}", path.display()))?;
@@ -124,8 +179,32 @@ pub fn write_file_atomic(path: &Path, content: &[u8]) -> Result<()> {
         .unwrap_or("phonecam");
     let tmp_path = parent.join(format!(".{file_name}.tmp.{}", generate_random_hex(8)));
 
-    fs::write(&tmp_path, content)
-        .with_context(|| format!("Failed to write temp file {}", tmp_path.display()))?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        opts.mode(m);
+    }
+
+    let write_res = (|| -> Result<()> {
+        let mut file = opts
+            .open(&tmp_path)
+            .with_context(|| format!("Failed to create temp file {}", tmp_path.display()))?;
+        file.write_all(content)
+            .with_context(|| format!("Failed to write temp file {}", tmp_path.display()))?;
+        file.sync_all().ok();
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(m))?;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e).with_context(|| {
@@ -165,104 +244,13 @@ pub fn get_sudo_password() -> Option<String> {
     None
 }
 
-/// Executes a command with elevated privileges using:
-/// 1. Direct execution if already root (euid == 0)
-/// 2. Passwordless sudo (`sudo -n`) - fastest, zero prompts when installed via sudoers
-/// 3. Native Omarchy desktop polkit prompt (`pkexec`)
-/// 4. Optional ~/.credentials fallback (if enabled by config)
-/// 5. Fallback to `run0` or interactive `sudo`
-pub fn run_elevated(cmd: &str, args: &[&str]) -> Result<String> {
-    // 1. If we are already root
-    if unsafe { libc::geteuid() } == 0 {
-        let output = Command::new(cmd)
-            .args(args)
-            .output()
-            .with_context(|| format!("Failed to run root command: {} {:?}", cmd, args))?;
-        if output.status.success() {
-            return Ok(String::from_utf8_lossy(&output.stdout).to_string());
-        } else {
-            let err = String::from_utf8_lossy(&output.stderr).to_string();
-            anyhow::bail!("Command failed ({}): {}", output.status, err);
-        }
-    }
-
-    // 2. Try passwordless sudo directly for this exact command
-    let nopasswd_sudo = Command::new("sudo").arg("-n").arg(cmd).args(args).output();
-
-    if let Ok(res) = nopasswd_sudo
-        && res.status.success()
-    {
-        return Ok(String::from_utf8_lossy(&res.stdout).to_string());
-    }
-
-    // 3. Try native Omarchy graphical authentication window via pkexec if available
-    if which::which("pkexec").is_ok()
-        && (std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some())
-        && let Ok(output) = Command::new("pkexec").arg(cmd).args(args).output()
-        && output.status.success()
-    {
-        return Ok(String::from_utf8_lossy(&output.stdout).to_string());
-    }
-
-    // 4. Try sudo with credentials password ONLY IF explicitly enabled
-    if let Some(pass) = get_sudo_password() {
-        use std::io::Write;
-        let mut child = Command::new("sudo")
-            .args(["-S", cmd])
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("Failed to spawn sudo -S {} {:?}", cmd, args))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(pass.as_bytes());
-            let _ = stdin.write_all(b"\n");
-        }
-
-        let output = child
-            .wait_with_output()
-            .with_context(|| format!("Failed waiting for sudo -S {} {:?}", cmd, args))?;
-
-        if output.status.success() {
-            return Ok(String::from_utf8_lossy(&output.stdout).to_string());
-        } else {
-            let err = String::from_utf8_lossy(&output.stderr).to_string();
-            anyhow::bail!("Sudo execution failed: {}", err);
-        }
-    }
-
-    // 5. Fallback to run0 if available
-    if which::which("run0").is_ok() {
-        let output = Command::new("run0")
-            .arg(cmd)
-            .args(args)
-            .output()
-            .with_context(|| format!("Failed to run run0 {} {:?}", cmd, args))?;
-        if output.status.success() {
-            return Ok(String::from_utf8_lossy(&output.stdout).to_string());
-        }
-    }
-
-    // 6. Interactive sudo (terminal fallback only when stdin is a TTY)
-    if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1
-        && let Ok(status) = Command::new("sudo").arg(cmd).args(args).status()
-        && status.success()
-    {
-        return Ok(String::new());
-    }
-
-    anyhow::bail!(
-        "No privilege escalation mechanism succeeded for: {} {:?}",
-        cmd,
-        args
-    );
-}
-
 /// Helper to read Omarchy theme accent color from disk, falling back to configured default.
 pub fn get_omarchy_accent() -> String {
-    let colors_path = home_dir().join(".local/state/omarchy/current/theme/colors.toml");
+    let omarchy_state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/state"));
+    let colors_path = omarchy_state.join("omarchy/current/theme/colors.toml");
     if let Ok(content) = fs::read_to_string(&colors_path) {
         for line in content.lines() {
             let line = line.trim();
