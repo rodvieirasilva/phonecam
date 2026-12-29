@@ -5,7 +5,7 @@
 <h1 align="center">PhoneCam</h1>
 
 <p align="center">
-  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.2.2-blue.svg?style=flat-square" alt="Version v0.2.2"></a>
+  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.3.0-blue.svg?style=flat-square" alt="Version v0.3.0"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-orange.svg?style=flat-square" alt="Rust 2024">
   <img src="https://img.shields.io/badge/Platform-Omarchy_Linux-purple.svg?style=flat-square" alt="Omarchy Linux">
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="MIT License">
@@ -157,11 +157,11 @@ You can install PhoneCam directly without requiring Rust or Cargo:
 
 ```bash
 # 1. Download release archive for your architecture (x86_64 or aarch64 / arm64)
-curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.2.2/phonecam-v0.2.2-x86_64-linux.tar.gz
+curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.0/phonecam-v0.3.0-x86_64-linux.tar.gz
 
 # 2. Extract archive
-tar -xzf phonecam-v0.2.2-x86_64-linux.tar.gz
-cd phonecam-v0.2.2-x86_64-linux
+tar -xzf phonecam-v0.3.0-x86_64-linux.tar.gz
+cd phonecam-v0.3.0-x86_64-linux
 
 # 3. Run native installer with sudo (one-time setup for zero runtime password prompts)
 sudo ./phonecam install
