@@ -17,6 +17,7 @@ jobs:
   check-and-test:
     name: Check, Test & Coverage
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -25,8 +26,10 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo sed -i 's|http://.*archive.ubuntu.com|http://azure.archive.ubuntu.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
-          sudo DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Retries=3
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update \
+            -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
             -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
             libgtk-4-dev libadwaita-1-dev libv4l-dev ffmpeg desktop-file-utils \
             imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core \
@@ -43,10 +46,21 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Install cargo-llvm-cov, cargo-audit & actionlint
+      - name: Install cargo-llvm-cov & cargo-audit
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov,cargo-audit,actionlint
+          tool: cargo-llvm-cov,cargo-audit
+
+      - name: Install actionlint (pinned v1.7.12 with SHA-256 verification)
+        run: |
+          ACTIONLINT_VER="1.7.12"
+          ACTIONLINT_SHA="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          ARCHIVE="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" -o "$ARCHIVE"
+          echo "${ACTIONLINT_SHA}  ${ARCHIVE}" | sha256sum -c -
+          sudo tar -xzf "$ARCHIVE" -C /usr/local/bin actionlint
+          rm -f "$ARCHIVE"
+          actionlint -version
 
       - name: Shell Script & Workflow Static Analysis (ShellCheck, bash -n, actionlint)
         run: |
