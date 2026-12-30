@@ -9,6 +9,8 @@ pub mod client;
 #[cfg(feature = "gui")]
 pub mod gtk_app;
 #[cfg(feature = "gui")]
+mod preview;
+#[cfg(feature = "gui")]
 pub mod state;
 #[cfg(feature = "gui")]
 pub mod theme;

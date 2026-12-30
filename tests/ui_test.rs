@@ -210,6 +210,12 @@ async fn test_gtk_ui_widget_tree_and_interactions() {
         find_widget_by_name(root, "btn-stream-action").expect("btn-stream-action must exist");
     let stream_status: adw::ActionRow =
         find_widget_by_name(root, "text-stream-status").expect("text-stream-status must exist");
+    let compat_notice: adw::ActionRow = find_widget_by_name(root, "row-compatibility-notice")
+        .expect("row-compatibility-notice must exist");
+    assert!(
+        !compat_notice.property::<bool>("visible"),
+        "Compatibility notice must stay hidden for supported Android 12+ phones"
+    );
     let logs_row: adw::ActionRow =
         find_widget_by_name(root, "row-logs").expect("row-logs must exist");
     let build_row: adw::ActionRow =

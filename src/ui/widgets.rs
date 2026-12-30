@@ -9,6 +9,7 @@ pub struct UiWidgets {
     pub window: adw::ApplicationWindow,
     pub refresh_btn: gtk4::Button,
     pub stream_row: adw::ActionRow,
+    pub compatibility_row: adw::ActionRow,
     pub btn_stream_action: gtk4::Button,
     pub btn_preview: gtk4::Button,
     pub switch_auto_start: gtk4::Switch,
@@ -63,7 +64,7 @@ pub fn build_widgets(
         .build();
 
     let page = adw::PreferencesPage::new();
-    let (stream_row, btn_stream_action, btn_preview, switch_auto_start) =
+    let (stream_row, compatibility_row, btn_stream_action, btn_preview, switch_auto_start) =
         build_stream_group(&page, runtime_cfg, initial_cfg);
     let (device_row, battery_label, wifi_entry, btn_wifi_connect, btn_wifi_tcpip, wifi_status_row) =
         build_device_group(&page, &refresh_btn, runtime_cfg, initial_cfg);
@@ -89,6 +90,7 @@ pub fn build_widgets(
         window,
         refresh_btn,
         stream_row,
+        compatibility_row,
         btn_stream_action,
         btn_preview,
         switch_auto_start,
@@ -115,7 +117,13 @@ fn build_stream_group(
     page: &adw::PreferencesPage,
     runtime_cfg: &AppConfig,
     initial_cfg: &UserStateConfig,
-) -> (adw::ActionRow, gtk4::Button, gtk4::Button, gtk4::Switch) {
+) -> (
+    adw::ActionRow,
+    adw::ActionRow,
+    gtk4::Button,
+    gtk4::Button,
+    gtk4::Switch,
+) {
     let dev_path = runtime_cfg.video_device_path();
     let stream_group = adw::PreferencesGroup::builder()
         .title(format!("Virtual Device {dev_path}"))
@@ -149,6 +157,22 @@ fn build_stream_group(
     stream_row.add_suffix(&stream_btn_box);
     stream_group.add(&stream_row);
 
+    let compatibility_icon = gtk4::Image::builder()
+        .icon_name("dialog-warning-symbolic")
+        .valign(gtk4::Align::Start)
+        .margin_top(4)
+        .build();
+    let compatibility_row = adw::ActionRow::builder()
+        .name("row-compatibility-notice")
+        .title(crate::adb::UNSUPPORTED_ANDROID_HEADLINE)
+        .subtitle("")
+        .title_lines(0)
+        .subtitle_lines(0)
+        .visible(false)
+        .build();
+    compatibility_row.add_prefix(&compatibility_icon);
+    stream_group.add(&compatibility_row);
+
     let switch_auto_start = gtk4::Switch::builder()
         .name("switch-auto-start")
         .active(initial_cfg.auto_start || runtime_cfg.auto_start)
@@ -167,6 +191,7 @@ fn build_stream_group(
 
     (
         stream_row,
+        compatibility_row,
         btn_stream_action,
         btn_preview,
         switch_auto_start,

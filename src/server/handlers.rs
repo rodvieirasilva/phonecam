@@ -1,16 +1,9 @@
-use axum::{
-    Json,
-    extract::{Query, State},
-    http::StatusCode,
-};
+use axum::{Json, extract::State, http::StatusCode};
 use std::sync::atomic::Ordering;
 
-use super::{RouterState, StartStreamPayload, StatusQuery, StatusResponse};
-use crate::adb::{DeviceInfo, DeviceStatus, detect_device, list_cameras};
-use crate::config::{AppConfig, BuildInfo, build_info};
-use crate::pipeline::StreamState;
-use crate::util::get_omarchy_accent;
-use crate::v4l2::is_device_present;
+use super::{RouterState, StartStreamPayload};
+use crate::adb::{DeviceStatus, UnsupportedAndroidError, detect_device};
+use crate::config::AppConfig;
 
 pub(crate) type ApiError = (StatusCode, Json<serde_json::Value>);
 pub(crate) type ApiResult = Result<Json<serde_json::Value>, ApiError>;
@@ -20,93 +13,6 @@ pub(crate) fn json_err(status: StatusCode, msg: impl Into<String>) -> ApiError {
         status,
         Json(serde_json::json!({ "success": false, "error": msg.into() })),
     )
-}
-
-pub(crate) async fn healthz() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "ok" }))
-}
-
-pub(crate) async fn version_endpoint() -> Json<BuildInfo> {
-    Json(build_info())
-}
-
-pub(crate) async fn get_status(
-    State(state): State<RouterState>,
-    Query(query): Query<StatusQuery>,
-) -> Result<Json<StatusResponse>, ApiError> {
-    let app = state.app.clone();
-    let cache = state.camera_cache.clone();
-    let force_refresh = query.refresh;
-
-    let resp = tokio::task::spawn_blocking(move || -> Result<StatusResponse, String> {
-        let (is_streaming, is_standby, config) = {
-            let mut mgr = app
-                .stream_mgr
-                .lock()
-                .map_err(|_| "Stream manager state lock poisoned".to_string())?;
-            let standby = *mgr.state() == StreamState::StandbyWaitingReconnect;
-            let streaming = mgr.is_running() || standby;
-            let cfg = mgr.current_config().clone();
-            (streaming, standby, cfg)
-        };
-
-        let device = detect_device().unwrap_or_else(|_| DeviceInfo {
-            serial: String::new(),
-            status: DeviceStatus::NotFound,
-            model: "Unknown".to_string(),
-            brand: "Unknown".to_string(),
-            android_version: "Unknown".to_string(),
-            battery_percent: None,
-            is_charging: None,
-        });
-
-        let cameras = if device.status == DeviceStatus::Connected && !device.serial.is_empty() {
-            let cached = cache.lock().ok().and_then(|guard| {
-                if !force_refresh && guard.serial.as_deref() == Some(device.serial.as_str()) {
-                    Some(guard.cameras.clone())
-                } else {
-                    None
-                }
-            });
-            match cached {
-                Some(cams) => cams,
-                None => match list_cameras(Some(&device.serial)) {
-                    Ok(fetched) => {
-                        if !fetched.is_empty()
-                            && let Ok(mut guard) = cache.lock()
-                        {
-                            guard.serial = Some(device.serial.clone());
-                            guard.cameras = fetched.clone();
-                        }
-                        fetched
-                    }
-                    Err(_) => Vec::new(),
-                },
-            }
-        } else {
-            if let Ok(mut guard) = cache.lock() {
-                guard.serial = None;
-                guard.cameras.clear();
-            }
-            Vec::new()
-        };
-
-        Ok(StatusResponse {
-            v4l2_device_present: is_device_present(config.video_nr),
-            accent_color: get_omarchy_accent(),
-            build: build_info(),
-            device,
-            cameras,
-            config,
-            is_streaming,
-            is_standby,
-        })
-    })
-    .await
-    .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    Ok(Json(resp))
 }
 
 fn apply_start_payload(config: &mut AppConfig, payload: &StartStreamPayload) {
@@ -207,10 +113,22 @@ pub(crate) async fn start_stream(
         Ok(_) => Ok(Json(
             serde_json::json!({ "success": true, "message": "Stream started" }),
         )),
-        Err(e) => Err(json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to start stream: {}", e),
-        )),
+        Err(e) => {
+            if e.downcast_ref::<UnsupportedAndroidError>().is_some() {
+                return Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(serde_json::json!({
+                        "success": false,
+                        "error_code": "unsupported_android_version",
+                        "error": e.to_string(),
+                    })),
+                ));
+            }
+            Err(json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to start stream: {}", e),
+            ))
+        }
     }
 }
 
@@ -235,17 +153,4 @@ pub(crate) async fn stop_stream(State(state): State<RouterState>) -> ApiResult {
             format!("Failed to stop stream: {}", e),
         )),
     }
-}
-
-pub(crate) async fn get_logs(State(state): State<RouterState>) -> Json<Vec<String>> {
-    let app = state.app.clone();
-    let logs = tokio::task::spawn_blocking(move || {
-        let Ok(mgr) = app.stream_mgr.lock() else {
-            return Vec::new();
-        };
-        mgr.get_recent_logs(mgr.current_config().max_log_lines)
-    })
-    .await
-    .unwrap_or_default();
-    Json(logs)
 }

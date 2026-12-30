@@ -5,7 +5,7 @@
 <h1 align="center">PhoneCam</h1>
 
 <p align="center">
-  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.3.2-blue.svg?style=flat-square" alt="Version v0.3.2"></a>
+  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.3.3-blue.svg?style=flat-square" alt="Version v0.3.3"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-orange.svg?style=flat-square" alt="Rust 2024">
   <img src="https://img.shields.io/badge/Platform-Omarchy_Linux-purple.svg?style=flat-square" alt="Omarchy Linux">
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="MIT License">
@@ -97,6 +97,7 @@ graph LR
 
 | Component | Package / Tool | Purpose |
 |---|---|---|
+| **Smartphone** | **Android 12 or later** | Required by `scrcpy` for `--video-source=camera` camera mirroring (Android 11 and earlier cannot stream camera video; `phonecam doctor` verifies PC setup plus any currently connected phone) |
 | **Runtime** | `scrcpy` (>= 3.0) | Android camera video capture engine (Ubuntu 24.04 `apt` ships 1.25 — install 3.x) |
 | **Runtime** | `android-tools` (`adb`) | Android Debug Bridge device communication & Wi-Fi TCP/IP |
 | **Runtime** | `v4l2loopback-dkms` | Linux kernel virtual video loopback module (`/dev/video10`) |

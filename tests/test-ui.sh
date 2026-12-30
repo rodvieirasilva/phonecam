@@ -12,11 +12,11 @@ echo "=========================================================="
 echo "  PhoneCam Native GTK4 & Libadwaita UI Tests"
 echo "=========================================================="
 
-echo "==> Running cargo test --test ui_test..."
+echo "==> Running cargo test --test ui_test --test ui_compat_test..."
 if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
-    xvfb-run -a cargo test --test ui_test -- --nocapture
+    xvfb-run -a cargo test --test ui_test --test ui_compat_test -- --nocapture
 else
-    cargo test --test ui_test -- --nocapture
+    cargo test --test ui_test --test ui_compat_test -- --nocapture
 fi
 
 echo "=========================================================="

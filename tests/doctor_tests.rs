@@ -43,6 +43,8 @@ fn test_doctor_report_ok_and_json_serialization() {
     let parsed: DoctorReport = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, pass_report);
     assert!(pass_report.render_human().contains("Result: OK"));
+    assert!(pass_report.render_human().contains("PC-side checks passed"));
+    assert!(pass_report.render_human().contains("Android 12 or later"));
 
     let fail_report = DoctorReport::from_checks(
         "Ubuntu 24.04.5 LTS".to_string(),
@@ -69,6 +71,7 @@ fn test_run_doctor_produces_valid_json_report() {
     assert!(report.checks.iter().any(|c| c.name == "ffmpeg"));
     assert!(report.checks.iter().any(|c| c.name == "v4l2loopback"));
     assert!(report.checks.iter().any(|c| c.name == "secure_boot"));
+    assert!(report.checks.iter().any(|c| c.name == "phone"));
 
     let serialized = serde_json::to_string(&report).unwrap();
     let val: serde_json::Value = serde_json::from_str(&serialized).unwrap();

@@ -5,11 +5,32 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::adb::UNSUPPORTED_ANDROID_HEADLINE;
 use crate::config::UserStateConfig;
 use crate::ui::client::LocalApiClient;
 use crate::ui::widgets::UiWidgets;
 
 pub type DynamicUiUpdater = Rc<dyn Fn(bool, &str, &str)>;
+
+/// Show or hide the inline compatibility notice banner inside the Stream/Preview section.
+pub fn apply_compatibility_notice(row: &adw::ActionRow, notice: Option<&str>) {
+    match notice.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(msg) => {
+            let (title, body) = if let Some(rest) = msg.strip_prefix(UNSUPPORTED_ANDROID_HEADLINE) {
+                (UNSUPPORTED_ANDROID_HEADLINE, rest.trim())
+            } else {
+                (UNSUPPORTED_ANDROID_HEADLINE, msg)
+            };
+            row.set_title(&glib::markup_escape_text(title));
+            row.set_subtitle(&glib::markup_escape_text(body));
+            row.set_visible(true);
+        }
+        None => {
+            row.set_subtitle("");
+            row.set_visible(false);
+        }
+    }
+}
 
 pub fn make_dynamic_ui_updater(ui: &UiWidgets) -> DynamicUiUpdater {
     let btn_action_weak = ui.btn_stream_action.downgrade();
@@ -139,6 +160,8 @@ pub fn make_async_poller(
     let bat_lbl_weak = ui.battery_label.downgrade();
     let logs_row_weak = ui.logs_row.downgrade();
     let combo_lens_weak = ui.combo_camera_lens.downgrade();
+    let compat_row_weak = ui.compatibility_row.downgrade();
+    let stream_row_weak = ui.stream_row.downgrade();
     let poll_in_flight = Arc::new(AtomicBool::new(false));
 
     let apply_snapshot = Rc::new(
@@ -228,17 +251,37 @@ pub fn make_async_poller(
                     .get("device")
                     .and_then(|d| d["serial"].as_str())
                     .unwrap_or("");
+                let compat_notice = st.get("compatibility_notice").and_then(|v| v.as_str());
+                let has_compat_notice = compat_notice.is_some_and(|s| !s.trim().is_empty());
 
                 is_updating.store(true, Ordering::SeqCst);
                 update_ui(streaming, dev_status, dev_serial);
                 is_updating.store(false, Ordering::SeqCst);
+
+                if let Some(compat_row) = compat_row_weak.upgrade() {
+                    apply_compatibility_notice(&compat_row, compat_notice);
+                }
+                if !streaming
+                    && has_compat_notice
+                    && let Some(s_row) = stream_row_weak.upgrade()
+                {
+                    s_row.set_title("PHONE CAMERA NOT SUPPORTED");
+                }
+                if has_compat_notice && let Some(row) = logs_row_weak.upgrade() {
+                    row.set_subtitle("Camera streaming requires Android 12 or later");
+                }
             }
 
             if let Some(logs) = logs_opt
                 && let (Some(row), Some(arr)) = (logs_row_weak.upgrade(), logs.as_array())
                 && let Some(last) = arr.last().and_then(|v| v.as_str())
             {
-                row.set_subtitle(&glib::markup_escape_text(last));
+                let compat_visible = compat_row_weak
+                    .upgrade()
+                    .is_some_and(|r| r.property::<bool>("visible"));
+                if !compat_visible {
+                    row.set_subtitle(&glib::markup_escape_text(last));
+                }
             }
         },
     );

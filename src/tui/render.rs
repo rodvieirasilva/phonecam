@@ -94,6 +94,9 @@ pub fn format_dashboard_with_state(
         StreamState::StandbyWaitingReconnect => {
             "Status:    ● STANDBY (Waiting for phone reconnect...)"
         }
+        StreamState::UnsupportedDevice(_) => {
+            "Status:    ! UNSUPPORTED PHONE (Requires Android 12+)"
+        }
         StreamState::Error(_) => "Status:    ! STREAM ERROR (Check logs)",
         _ => "Status:    ● STREAMING LIVE (UVC Virtual Webcam Ready)",
     };

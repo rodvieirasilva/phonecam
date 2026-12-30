@@ -1,21 +1,23 @@
 pub mod args;
+mod logs;
 pub mod recovery;
 
 use anyhow::{Context, Result};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tracing::{info, warn};
 
+use crate::adb::{
+    UnsupportedAndroidError, check_connected_device_camera_support,
+    parse_scrcpy_unsupported_android,
+};
 use crate::config::AppConfig;
 use crate::v4l2::{detach_loopback_device, setup_loopback_device_with_buffers};
 pub use args::{
     build_ffmpeg_invert_args, build_scrcpy_args, spawn_preview_viewer, spawn_preview_viewer_checked,
 };
-
-const MAX_LOG_READ_BYTES: u64 = 128 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamState {
@@ -23,6 +25,7 @@ pub enum StreamState {
     Starting,
     Running,
     StandbyWaitingReconnect,
+    UnsupportedDevice(String),
     Error(String),
 }
 
@@ -33,7 +36,7 @@ pub struct StreamManager {
     pub(crate) standby_child: Option<Child>,
     pub(crate) preview_child: Option<Child>,
     pub(crate) state: StreamState,
-    log_file_path: PathBuf,
+    pub(crate) log_file_path: PathBuf,
 }
 
 impl StreamManager {
@@ -79,6 +82,26 @@ impl StreamManager {
     /// Check if currently in standby mode waiting for reconnection
     pub fn is_standby(&self) -> bool {
         self.state == StreamState::StandbyWaitingReconnect
+    }
+
+    /// Check if the stream failed due to a confirmed unsupported Android version (< 12)
+    pub fn is_unsupported_device(&self) -> bool {
+        matches!(self.state, StreamState::UnsupportedDevice(_))
+    }
+
+    /// Return the friendly compatibility notice if in `UnsupportedDevice` state
+    pub fn unsupported_device_message(&self) -> Option<&str> {
+        match &self.state {
+            StreamState::UnsupportedDevice(msg) => Some(msg.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Clear a previous `UnsupportedDevice` state (e.g. after unplugging or connecting a supported phone)
+    pub fn clear_unsupported_device(&mut self) {
+        if matches!(self.state, StreamState::UnsupportedDevice(_)) {
+            self.state = StreamState::Stopped;
+        }
     }
 
     pub fn is_running(&mut self) -> bool {
@@ -148,6 +171,12 @@ impl StreamManager {
         if let Err(e) = crate::adb::check_scrcpy_version() {
             self.state = StreamState::Error(e.to_string());
             return Err(e);
+        }
+
+        if let Some(unsupported) = check_connected_device_camera_support() {
+            let msg = unsupported.to_string();
+            self.state = StreamState::UnsupportedDevice(msg);
+            return Err(anyhow::Error::new(unsupported));
         }
 
         let target_log = config.resolved_log_file();
@@ -273,6 +302,15 @@ impl StreamManager {
             // Reap/kill any surviving half of the pipeline (e.g., scrcpy or ffmpeg in invert mode)
             self.stop_stream_processes();
             let log_content = self.get_recent_logs(40).join("\n");
+            if let Some(detected_version) = parse_scrcpy_unsupported_android(&log_content) {
+                warn!(
+                    "scrcpy rejected camera mirroring due to unsupported Android version. Full log:\n{}",
+                    log_content
+                );
+                let err = UnsupportedAndroidError { detected_version };
+                self.state = StreamState::UnsupportedDevice(err.to_string());
+                return Err(anyhow::Error::new(err));
+            }
             let err_msg = format!("scrcpy failed to start. Log: {}", log_content);
             self.state = StreamState::Error(err_msg.clone());
             anyhow::bail!(err_msg);
@@ -294,38 +332,6 @@ impl StreamManager {
         let _ = detach_loopback_device(self.config.video_nr);
         info!("Camera stream stopped and virtual device detached.");
         Ok(())
-    }
-
-    /// Read the tail of the log file (bounded to `MAX_LOG_READ_BYTES` and safe across UTF-8 boundaries).
-    pub fn get_recent_logs(&self, max_lines: usize) -> Vec<String> {
-        let Ok(mut file) = File::open(&self.log_file_path) else {
-            return Vec::new();
-        };
-        let mut did_seek = false;
-        if let Ok(meta) = file.metadata()
-            && meta.len() > MAX_LOG_READ_BYTES
-            && file
-                .seek(SeekFrom::End(-(MAX_LOG_READ_BYTES as i64)))
-                .is_ok()
-        {
-            did_seek = true;
-        }
-        let mut bytes = Vec::new();
-        if file.read_to_end(&mut bytes).is_err() {
-            return Vec::new();
-        }
-        let lossy = String::from_utf8_lossy(&bytes);
-        let text = if did_seek {
-            match lossy.find('\n') {
-                Some(idx) => &lossy[idx + 1..],
-                None => lossy.as_ref(),
-            }
-        } else {
-            lossy.as_ref()
-        };
-        let lines: Vec<String> = text.lines().map(str::to_string).collect();
-        let start = lines.len().saturating_sub(max_lines);
-        lines[start..].to_vec()
     }
 }
 

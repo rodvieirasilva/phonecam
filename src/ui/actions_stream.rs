@@ -4,70 +4,21 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
+use crate::adb::UNSUPPORTED_ANDROID_HEADLINE;
 use crate::config::{AppConfig, UserStateConfig};
-use crate::pipeline::spawn_preview_viewer_checked;
 use crate::ui::client::LocalApiClient;
+use crate::ui::preview::launch_preview_async;
+use crate::ui::state::apply_compatibility_notice;
 use crate::ui::widgets::UiWidgets;
 
-fn launch_preview_async(
-    dev_path: String,
-    preview_slot: Rc<RefCell<Option<std::process::Child>>>,
-    preview_launching: Arc<AtomicBool>,
-    logs_row_weak: glib::WeakRef<adw::ActionRow>,
-    btn_preview_weak: glib::WeakRef<gtk4::Button>,
-) {
-    if preview_launching.swap(true, Ordering::SeqCst) {
-        return;
+fn strip_http_status_prefix(err: &str) -> &str {
+    if let Some(rest) = err.strip_prefix("HTTP ")
+        && let Some((_, msg)) = rest.split_once(": ")
+    {
+        return msg.trim();
     }
-    if let Some(row) = logs_row_weak.upgrade() {
-        row.set_subtitle("Opening preview window (waiting for video frames)...");
-    }
-    if let Some(btn) = btn_preview_weak.upgrade() {
-        btn.set_sensitive(false);
-    }
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let res = spawn_preview_viewer_checked(&dev_path, Duration::from_secs(6));
-        let _ = tx.send(res);
-    });
-
-    glib::timeout_add_local(Duration::from_millis(40), move || match rx.try_recv() {
-        Ok(res) => {
-            preview_launching.store(false, Ordering::SeqCst);
-            if let Some(btn) = btn_preview_weak.upgrade() {
-                btn.set_sensitive(true);
-            }
-            match res {
-                Ok(child) => {
-                    if let Some(mut old) = preview_slot.borrow_mut().take() {
-                        let _ = old.kill();
-                        let _ = old.wait();
-                    }
-                    *preview_slot.borrow_mut() = Some(child);
-                    if let Some(row) = logs_row_weak.upgrade() {
-                        row.set_subtitle("Preview window active");
-                    }
-                }
-                Err(err) => {
-                    if let Some(row) = logs_row_weak.upgrade() {
-                        row.set_subtitle(&glib::markup_escape_text(&err));
-                    }
-                }
-            }
-            glib::ControlFlow::Break
-        }
-        Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            preview_launching.store(false, Ordering::SeqCst);
-            if let Some(btn) = btn_preview_weak.upgrade() {
-                btn.set_sensitive(true);
-            }
-            glib::ControlFlow::Break
-        }
-    });
+    err.trim()
 }
 
 pub fn wire_stream_and_preview_actions(
@@ -90,6 +41,7 @@ pub fn wire_stream_and_preview_actions(
     let wifi_entry_weak = ui.wifi_entry.downgrade();
     let wifi_status_weak = ui.wifi_status_row.downgrade();
     let stream_row_weak = ui.stream_row.downgrade();
+    let compat_row_weak = ui.compatibility_row.downgrade();
     let logs_row_weak = ui.logs_row.downgrade();
 
     let preview_child: Rc<RefCell<Option<std::process::Child>>> = Rc::new(RefCell::new(None));
@@ -226,6 +178,7 @@ pub fn wire_stream_and_preview_actions(
         let btn_cb = btn_action_weak.clone();
         let btn_prev_cb = btn_preview_weak.clone();
         let stream_row_cb = stream_row_weak.clone();
+        let compat_row_cb = compat_row_weak.clone();
         let logs_cb = logs_row_weak.clone();
         let wifi_st_cb = wifi_status_weak.clone();
         let poll_cb = trigger_poll.clone();
@@ -233,6 +186,7 @@ pub fn wire_stream_and_preview_actions(
         let pending_prev_cb = pending_prev_for_start.clone();
         let launching_cb = launching_for_start.clone();
         let dev_cb = dev_path_for_start.clone();
+        let client_for_preview = client.clone();
 
         client.post_async("/api/start", Some(payload), move |res| {
             in_flight_cb.store(false, Ordering::SeqCst);
@@ -242,23 +196,51 @@ pub fn wire_stream_and_preview_actions(
             match res {
                 Ok(_) => {
                     streaming_cb.store(true, Ordering::SeqCst);
+                    if let Some(compat) = compat_row_cb.upgrade() {
+                        apply_compatibility_notice(&compat, None);
+                    }
                     poll_cb(false);
                     if pending_prev_cb.swap(false, Ordering::SeqCst) {
-                        launch_preview_async(dev_cb, pc_cb, launching_cb, logs_cb, btn_prev_cb);
+                        launch_preview_async(
+                            dev_cb,
+                            client_for_preview,
+                            pc_cb,
+                            launching_cb,
+                            streaming_cb,
+                            stream_row_cb,
+                            compat_row_cb,
+                            logs_cb,
+                            btn_prev_cb,
+                        );
                     }
                 }
                 Err(err) => {
                     pending_prev_cb.store(false, Ordering::SeqCst);
                     streaming_cb.store(false, Ordering::SeqCst);
-                    if let Some(s_row) = stream_row_cb.upgrade() {
-                        s_row.set_title("STREAM START FAILED");
-                    }
-                    let escaped = glib::markup_escape_text(&err);
-                    if let Some(row) = logs_cb.upgrade() {
-                        row.set_subtitle(&escaped);
-                    }
-                    if let Some(st_row) = wifi_st_cb.upgrade() {
-                        st_row.set_subtitle(&escaped);
+                    let cleaned = strip_http_status_prefix(&err);
+                    if cleaned.contains(UNSUPPORTED_ANDROID_HEADLINE)
+                        || err.starts_with("HTTP 422:")
+                    {
+                        if let Some(s_row) = stream_row_cb.upgrade() {
+                            s_row.set_title("PHONE CAMERA NOT SUPPORTED");
+                        }
+                        if let Some(compat) = compat_row_cb.upgrade() {
+                            apply_compatibility_notice(&compat, Some(cleaned));
+                        }
+                        if let Some(row) = logs_cb.upgrade() {
+                            row.set_subtitle("Camera streaming requires Android 12 or later");
+                        }
+                    } else {
+                        if let Some(s_row) = stream_row_cb.upgrade() {
+                            s_row.set_title("STREAM START FAILED");
+                        }
+                        let escaped = glib::markup_escape_text(cleaned);
+                        if let Some(row) = logs_cb.upgrade() {
+                            row.set_subtitle(&escaped);
+                        }
+                        if let Some(st_row) = wifi_st_cb.upgrade() {
+                            st_row.set_subtitle(&escaped);
+                        }
                     }
                 }
             }
@@ -270,6 +252,9 @@ pub fn wire_stream_and_preview_actions(
 
     let pc = preview_child.clone();
     let preview_dev_path = runtime_cfg.video_device_path();
+    let preview_client = api_client.clone();
+    let stream_for_preview = ui.stream_row.downgrade();
+    let compat_for_preview = ui.compatibility_row.downgrade();
     let logs_for_preview = ui.logs_row.downgrade();
     let btn_prev_for_click = ui.btn_preview.downgrade();
 
@@ -287,8 +272,12 @@ pub fn wire_stream_and_preview_actions(
         if is_streaming_state.load(Ordering::SeqCst) {
             launch_preview_async(
                 preview_dev_path.clone(),
+                preview_client.clone(),
                 pc.clone(),
                 preview_launching.clone(),
+                is_streaming_state.clone(),
+                stream_for_preview.clone(),
+                compat_for_preview.clone(),
                 logs_for_preview.clone(),
                 btn_prev_for_click.clone(),
             );

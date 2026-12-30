@@ -1,3 +1,4 @@
+pub mod compat;
 pub mod parse;
 
 use anyhow::{Context, Result};
@@ -5,8 +6,17 @@ use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::time::Duration;
 
+use tracing::warn;
+
 use crate::config::validate_wifi_address;
 use crate::util::run_command_with_timeout;
+pub use compat::{
+    AndroidCameraSupport, MIN_ANDROID_CAMERA_VERSION, UNSUPPORTED_ANDROID_HEADLINE,
+    UnsupportedAndroidError, check_connected_device_camera_support,
+    evaluate_android_camera_support, format_unsupported_android_message,
+    format_unsupported_android_parts, parse_android_major_version,
+    parse_scrcpy_unsupported_android,
+};
 pub use parse::{
     parse_adb_devices, parse_battery_info, parse_scrcpy_cameras, parse_scrcpy_version,
 };
@@ -178,6 +188,15 @@ pub fn list_cameras(serial: Option<&str>) -> Result<Vec<CameraInfo>> {
     let cameras = parse_scrcpy_cameras(&combined);
 
     if !output.status.success() && cameras.is_empty() {
+        if let Some(detected_version) = parse_scrcpy_unsupported_android(&combined) {
+            warn!(
+                "scrcpy --list-cameras rejected device due to unsupported Android version:\n{}",
+                combined.trim()
+            );
+            return Err(anyhow::Error::new(UnsupportedAndroidError {
+                detected_version,
+            }));
+        }
         anyhow::bail!(
             "scrcpy --list-cameras failed ({}): {}",
             output.status,

@@ -3,6 +3,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tracing::{info, warn};
 
+use crate::adb::UnsupportedAndroidError;
+
 use super::{StreamManager, StreamState};
 
 /// Probe whether a smartphone is connected over ADB without holding any StreamManager lock.
@@ -76,8 +78,13 @@ impl StreamManager {
     }
 
     /// Transition from Running -> Standby if the stream died unexpectedly (fast, lock-safe).
+    /// Confirmed unsupported Android (< 12) failures transition to `UnsupportedDevice` instead
+    /// of entering standby so PhoneCam does not spin in an endless restart loop.
     pub fn check_running_health(&mut self) {
         if self.state == StreamState::Running && !self.is_running() {
+            if self.inspect_exit_for_unsupported_android().is_some() {
+                return;
+            }
             info!(
                 "Stream process exited unexpectedly (cable unplugged or Wi-Fi drop); entering standby mode..."
             );
@@ -92,7 +99,8 @@ impl StreamManager {
     }
 
     /// Attempt to resume live streaming from standby; returns `true` on success.
-    /// Re-enters standby if startup fails transiently.
+    /// Re-enters standby if startup fails transiently, but stops retrying if the connected
+    /// phone is confirmed to run an unsupported Android version (< 12).
     pub fn resume_from_standby(&mut self) -> bool {
         if self.state != StreamState::StandbyWaitingReconnect {
             return false;
@@ -102,6 +110,14 @@ impl StreamManager {
         std::thread::sleep(Duration::from_millis(150));
         let cfg = self.config.clone();
         if let Err(e) = self.start(cfg) {
+            if e.downcast_ref::<UnsupportedAndroidError>().is_some() || self.is_unsupported_device()
+            {
+                warn!(
+                    "Stopping reconnect retries: connected phone is unsupported for camera mirroring ({})",
+                    e
+                );
+                return false;
+            }
             warn!(
                 "Reconnect stream start failed transiently ({}); staying in standby to retry",
                 e

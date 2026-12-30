@@ -71,14 +71,14 @@ phonecam/
 │   ├── main.rs               # Entry point, mode dispatcher
 │   ├── commands.rs           # One-shot CLI handlers & logging setup
 │   ├── cli.rs                # CLI argument parser (Clap with Option overrides)
-│   ├── doctor.rs             # System dependency, scrcpy >= 3.0, v4l2 & Secure Boot diagnostics
+│   ├── doctor/               # System dependency, scrcpy >= 3.0, v4l2, Secure Boot & phone checks
 │   ├── config/               # Config models, validation, runtime precedence, user state
 │   ├── installer/            # Native user & system installer with root helper & visudo check
 │   ├── instance.rs           # Single-instance mutual exclusion lock (flock)
-│   ├── adb/                  # ADB device detection, parsing, Wi-Fi & camera enumeration
-│   ├── v4l2.rs               # Kernel module setup, permissions, non-destructive teardown
-│   ├── pipeline/             # scrcpy/ffmpeg stream lifecycle, args, standby recovery
-│   ├── server/               # Local Axum HTTP REST IPC with configurable CORS & Auth
+│   ├── adb/                  # ADB device detection, parsing, Android 12+ compat, Wi-Fi & cameras
+│   ├── v4l2/                 # Kernel module setup, VIDIOC_QUERYCAP probe, WirePlumber & teardown
+│   ├── pipeline/             # scrcpy/ffmpeg stream lifecycle, args, logs & standby recovery
+│   ├── server/               # Local Axum HTTP REST IPC, DTOs, status/control handlers & Auth
 │   ├── tui/                  # Crossterm terminal UI with any-key auto-detach & resize guard
 │   ├── ui/                   # Native GTK4 / Libadwaita desktop UI modules
 │   │   ├── mod.rs            # Desktop UI entry points
@@ -86,9 +86,10 @@ phonecam/
 │   │   ├── client.rs         # Local REST IPC client with custom auth header & async POST
 │   │   ├── widgets.rs        # Primary GTK4 / Libadwaita window, stream & device groups
 │   │   ├── widgets_camera.rs # Camera, geometry, transform & build-info widget groups
-│   │   ├── state.rs          # Dynamic UI state updates & non-blocking background polling
+│   │   ├── state.rs          # Dynamic UI state updates, compatibility notice & async polling
+│   │   ├── preview.rs        # Async V4L2 readiness check & mpv/ffplay preview orchestration
 │   │   ├── actions.rs        # Settings, camera lens & facing signal wiring
-│   │   ├── actions_stream.rs # Start/stop stream & preview signal wiring
+│   │   ├── actions_stream.rs # Start/stop stream & preview button signal wiring
 │   │   ├── actions_wifi.rs   # Non-blocking wireless ADB pairing signal wiring
 │   │   ├── gtk_app.rs        # Application lifecycle, shortcuts & widget lookup
 │   │   └── theme.css         # GTK4 / Libadwaita Omarchy theme template
@@ -153,6 +154,7 @@ phonecam/
     - `"combo-rotation"`: Rotation dropdown (0°, 90°, 180°, 270°)
     - `"switch-flip-h"`, `"switch-invert"`, `"switch-torch"`, `"switch-auto-start"`: Feature switches
     - `"btn-preview"`, `"btn-stream-action"`: Primary action buttons
+    - `"row-compatibility-notice"`: Inline unsupported-Android compatibility notice row
     - `"btn-refresh"`: Status & logs refresh button
     - `"input-wifi-address"`: IP:port input for ADB over Wi-Fi
     - `"btn-wifi-connect"`: Connect Wi-Fi ADB button

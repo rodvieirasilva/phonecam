@@ -1,5 +1,8 @@
 use phonecam::adb::{
-    DeviceStatus, parse_adb_devices, parse_battery_info, parse_scrcpy_cameras, parse_scrcpy_version,
+    AndroidCameraSupport, DeviceStatus, evaluate_android_camera_support,
+    format_unsupported_android_message, parse_adb_devices, parse_android_major_version,
+    parse_battery_info, parse_scrcpy_cameras, parse_scrcpy_unsupported_android,
+    parse_scrcpy_version,
 };
 
 #[test]
@@ -161,4 +164,93 @@ fn test_parse_scrcpy_version_variants() {
     assert_eq!(parse_scrcpy_version("scrcpy v3.0-rc1"), Some((3, 0, 0)));
     assert_eq!(parse_scrcpy_version("mock script with no header"), None);
     assert_eq!(parse_scrcpy_version(""), None);
+}
+
+#[test]
+fn test_parse_android_major_version_and_camera_support() {
+    assert_eq!(parse_android_major_version("11"), Some(11));
+    assert_eq!(parse_android_major_version("11.0.1"), Some(11));
+    assert_eq!(parse_android_major_version("Android 11"), Some(11));
+    assert_eq!(parse_android_major_version("12"), Some(12));
+    assert_eq!(parse_android_major_version("12L"), Some(12));
+    assert_eq!(parse_android_major_version("15"), Some(15));
+    assert_eq!(parse_android_major_version("Unknown"), None);
+    assert_eq!(parse_android_major_version(""), None);
+    assert_eq!(parse_android_major_version("UpsideDownCake"), None);
+    assert_eq!(parse_android_major_version("11abc"), None);
+
+    assert_eq!(
+        evaluate_android_camera_support("11"),
+        AndroidCameraSupport::Unsupported {
+            detected_version: Some(11)
+        }
+    );
+    assert_eq!(
+        evaluate_android_camera_support("12"),
+        AndroidCameraSupport::Supported {
+            detected_version: 12
+        }
+    );
+    assert_eq!(
+        evaluate_android_camera_support("15"),
+        AndroidCameraSupport::Supported {
+            detected_version: 15
+        }
+    );
+    assert_eq!(
+        evaluate_android_camera_support("Unknown"),
+        AndroidCameraSupport::Unknown
+    );
+
+    let msg_11 = format_unsupported_android_message(Some(11));
+    assert!(msg_11.contains("This phone can’t stream its camera with PhoneCam."));
+    assert!(msg_11.contains(
+        "Camera streaming requires Android 12 or later; this phone is running Android 11."
+    ));
+    assert!(msg_11.contains("Your webcam setup on this computer is OK."));
+    assert!(!msg_11.to_ascii_lowercase().contains("secure boot"));
+    assert!(!msg_11.to_ascii_lowercase().contains("reinstall"));
+
+    let msg_unknown = format_unsupported_android_message(None);
+    assert!(msg_unknown.contains("Camera streaming requires Android 12 or later"));
+    assert!(msg_unknown.contains("Your webcam setup on this computer is OK."));
+    assert!(
+        !msg_unknown.contains("running Android 11"),
+        "Unknown version message must not claim a specific Android version"
+    );
+}
+
+#[test]
+fn test_parse_scrcpy_unsupported_android_distinguishes_unrelated_errors() {
+    let moto_g8_power = "\
+[server] INFO: Device: [motorola] motorola moto g(8) power (Android 11)
+[server] ERROR: Camera mirroring is not supported before Android 12
+ERROR: Server connection failed
+";
+    assert_eq!(
+        parse_scrcpy_unsupported_android(moto_g8_power),
+        Some(Some(11))
+    );
+
+    let no_version_header = "\
+[server] ERROR: Camera mirroring is not supported before Android 12
+ERROR: Server connection failed
+";
+    assert_eq!(
+        parse_scrcpy_unsupported_android(no_version_header),
+        Some(None)
+    );
+
+    let unrelated_disconnect = "\
+[server] INFO: Device: [google] Google Pixel 8 (Android 15)
+WARN: Device disconnected
+ERROR: Server connection failed
+";
+    assert_eq!(parse_scrcpy_unsupported_android(unrelated_disconnect), None);
+
+    let unrelated_unauthorized = "ERROR: Device is unauthorized:\n    -->   (usb)  ABC123\n";
+    assert_eq!(
+        parse_scrcpy_unsupported_android(unrelated_unauthorized),
+        None
+    );
 }
