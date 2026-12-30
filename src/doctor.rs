@@ -282,6 +282,38 @@ fn check_v4l2_helper() -> DoctorCheck {
     }
 }
 
+fn check_passwordless_v4l2() -> DoctorCheck {
+    if !Path::new(V4L2_HELPER_PATH).is_file() {
+        return DoctorCheck::new(
+            "passwordless_v4l2",
+            false,
+            CheckStatus::Warn,
+            "Helper not installed",
+            Some("Install PhoneCam .deb or run 'sudo phonecam install'"),
+        );
+    }
+    let mut cmd = Command::new("sudo");
+    cmd.args(["-n", "-l", V4L2_HELPER_PATH]);
+    match run_command_with_timeout(&mut cmd, PROBE_TIMEOUT) {
+        Ok(out) if out.status.success() => DoctorCheck::new(
+            "passwordless_v4l2",
+            false,
+            CheckStatus::Pass,
+            "NOPASSWD sudoers rule active for current user",
+            None,
+        ),
+        _ => DoctorCheck::new(
+            "passwordless_v4l2",
+            false,
+            CheckStatus::Warn,
+            "No passwordless sudoers rule for current user (Stop stays non-interactive)",
+            Some(
+                "Add your user to the 'video' group (`sudo usermod -aG video $USER`) or run `sudo phonecam install`",
+            ),
+        ),
+    }
+}
+
 fn check_preview_player() -> DoctorCheck {
     for bin in ["mpv", "ffplay"] {
         if let Ok(path) = which::which(bin) {
@@ -373,6 +405,7 @@ pub fn run_doctor(video_nr: u32) -> DoctorReport {
         ),
         check_v4l2(video_nr),
         check_v4l2_helper(),
+        check_passwordless_v4l2(),
         check_binary(
             "wpctl",
             false,

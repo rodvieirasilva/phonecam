@@ -71,7 +71,8 @@ for f in \
     /usr/share/icons/hicolor/512x512/apps/phonecam.png \
     /etc/modules-load.d/v4l2loopback.conf \
     /etc/modprobe.d/v4l2loopback.conf \
-    /etc/udev/rules.d/99-v4l2loopback.rules; do
+    /etc/udev/rules.d/99-v4l2loopback.rules \
+    /etc/sudoers.d/phonecam-v4l2loopback; do
     if [ ! -f "$f" ]; then
         echo "  [FAIL] Missing packaged file: $f" >&2
         exit 1
@@ -83,7 +84,8 @@ if [ ! -x /usr/local/libexec/phonecam-v4l2-ctl ]; then
 fi
 desktop-file-validate /usr/share/applications/phonecam.desktop
 grep -q "exclusive_caps=1 max_buffers=2" /etc/modprobe.d/v4l2loopback.conf
-echo "  [PASS] All .deb files, permissions, udev/modprobe configs & desktop entry valid"
+/usr/sbin/visudo -cf /etc/sudoers.d/phonecam-v4l2loopback >/dev/null
+echo "  [PASS] All .deb files, permissions, udev/modprobe/sudoers configs & desktop entry valid"
 
 # 4. Verify Ubuntu /usr/sbin layout & cross-distro helper resolution
 echo "==> Step 4: Verifying /usr/sbin/modprobe & phonecam-v4l2-ctl path resolution..."
@@ -243,7 +245,7 @@ echo "  [PASS] /usr/sbin/visudo validated wildcard-free sudoers rules"
 echo "==> Step 9: Verifying dpkg remove & purge..."
 dpkg -r phonecam
 dpkg --purge phonecam
-for removed in /usr/bin/phonecam /usr/local/libexec/phonecam-v4l2-ctl /etc/modprobe.d/v4l2loopback.conf; do
+for removed in /usr/bin/phonecam /usr/local/libexec/phonecam-v4l2-ctl /etc/modprobe.d/v4l2loopback.conf /etc/sudoers.d/phonecam-v4l2loopback; do
     if [ -e "$removed" ]; then
         echo "  [FAIL] dpkg --purge left behind: $removed" >&2
         exit 1

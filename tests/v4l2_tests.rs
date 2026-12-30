@@ -1,11 +1,17 @@
 use phonecam::v4l2::{
-    format_modprobe_error_hint, is_device_present, is_module_loaded, parse_wpctl_video_source_id,
-    resolve_system_tool,
+    format_modprobe_error_hint, is_capture_ready, is_device_present, is_module_loaded,
+    parse_wpctl_video_source_id, resolve_system_tool, wait_for_capture_ready,
 };
+use std::time::Duration;
 
 #[test]
 fn test_is_device_present_nonexistent() {
     assert!(!is_device_present(99999));
+    assert!(!is_capture_ready("/dev/video99999"));
+    assert!(!wait_for_capture_ready(
+        "/dev/video99999",
+        Duration::from_millis(50)
+    ));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 <h1 align="center">PhoneCam</h1>
 
 <p align="center">
-  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.3.1-blue.svg?style=flat-square" alt="Version v0.3.1"></a>
+  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.3.2-blue.svg?style=flat-square" alt="Version v0.3.2"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-orange.svg?style=flat-square" alt="Rust 2024">
   <img src="https://img.shields.io/badge/Platform-Omarchy_Linux-purple.svg?style=flat-square" alt="Omarchy Linux">
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="MIT License">
@@ -137,7 +137,7 @@ sudo pacman -S --needed tesseract tesseract-data-eng imagemagick brave
 ./scripts/install-ubuntu-deps.sh
 
 # 2. Install the prebuilt .deb release package (amd64 or arm64)
-sudo apt install ./phonecam_0.3.1_amd64.deb
+sudo apt install ./phonecam_0.3.2_amd64.deb
 
 # 3. Configure passwordless /dev/video10 helper & sudoers once
 sudo phonecam install
@@ -182,16 +182,16 @@ You can install PhoneCam directly without requiring Rust or Cargo:
 
 ```bash
 # Ubuntu 24.04.5 LTS (.deb package, amd64 or arm64):
-curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.1/phonecam_0.3.1_amd64.deb
-sudo apt install ./phonecam_0.3.1_amd64.deb
+curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.2/phonecam_0.3.2_amd64.deb
+sudo apt install ./phonecam_0.3.2_amd64.deb
 sudo phonecam install
 
 # Or download the generic Linux tarball (x86_64 or aarch64 / arm64):
-curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.1/phonecam-v0.3.1-x86_64-linux.tar.gz
+curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.2/phonecam-v0.3.2-x86_64-linux.tar.gz
 
 # Extract archive
-tar -xzf phonecam-v0.3.1-x86_64-linux.tar.gz
-cd phonecam-v0.3.1-x86_64-linux
+tar -xzf phonecam-v0.3.2-x86_64-linux.tar.gz
+cd phonecam-v0.3.2-x86_64-linux
 
 # Run native installer with sudo (one-time setup for zero runtime password prompts)
 sudo ./phonecam install

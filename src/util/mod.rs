@@ -5,7 +5,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-pub use exec::{is_sudo_auth_refusal, run_command_with_timeout, run_elevated};
+pub use exec::{
+    is_sudo_auth_refusal, run_command_with_timeout, run_elevated, run_elevated_non_interactive,
+};
 
 /// Get the user's home directory without hardcoding any personal path.
 pub fn home_dir() -> PathBuf {

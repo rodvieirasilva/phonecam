@@ -130,6 +130,7 @@ mkdir -p \
     "${STAGE_DIR}/etc/modules-load.d" \
     "${STAGE_DIR}/etc/modprobe.d" \
     "${STAGE_DIR}/etc/udev/rules.d" \
+    "${STAGE_DIR}/etc/sudoers.d" \
     "${STAGE_DIR}/DEBIAN"
 
 cat << 'EOF' > "${STAGE_DIR}/usr/local/libexec/phonecam-v4l2-ctl"
@@ -178,10 +179,16 @@ cat << 'EOF' > "${STAGE_DIR}/etc/udev/rules.d/99-v4l2loopback.rules"
 KERNEL=="video*", SUBSYSTEM=="video4linux", ATTR{name}=="PhoneCam*", MODE="0666", GROUP="video"
 KERNEL=="video10", MODE="0666", GROUP="video"
 EOF
+cat << 'EOF' > "${STAGE_DIR}/etc/sudoers.d/phonecam-v4l2loopback"
+%video ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl load
+%video ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl unload
+%video ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl chmod
+EOF
 chmod 0644 \
     "${STAGE_DIR}/etc/modules-load.d/v4l2loopback.conf" \
     "${STAGE_DIR}/etc/modprobe.d/v4l2loopback.conf" \
     "${STAGE_DIR}/etc/udev/rules.d/99-v4l2loopback.rules"
+chmod 0440 "${STAGE_DIR}/etc/sudoers.d/phonecam-v4l2loopback"
 
 INSTALLED_SIZE_KB="$(du -sk "$STAGE_DIR" | awk '{print $1}')"
 
@@ -207,6 +214,7 @@ cat << 'EOF' > "${STAGE_DIR}/DEBIAN/conffiles"
 /etc/modules-load.d/v4l2loopback.conf
 /etc/modprobe.d/v4l2loopback.conf
 /etc/udev/rules.d/99-v4l2loopback.rules
+/etc/sudoers.d/phonecam-v4l2loopback
 EOF
 chmod 0644 "${STAGE_DIR}/DEBIAN/conffiles"
 
@@ -216,6 +224,12 @@ set -euo pipefail
 export PATH="/usr/sbin:/sbin:/usr/bin:/bin:$PATH"
 
 if [ "${1:-}" = "configure" ]; then
+    if [ -f /etc/sudoers.d/phonecam-v4l2loopback ] && command -v visudo >/dev/null 2>&1; then
+        if ! visudo -cf /etc/sudoers.d/phonecam-v4l2loopback >/dev/null 2>&1; then
+            echo "Warning: invalid sudoers syntax detected; removing /etc/sudoers.d/phonecam-v4l2loopback" >&2
+            rm -f /etc/sudoers.d/phonecam-v4l2loopback
+        fi
+    fi
     udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger 2>/dev/null || true
     update-desktop-database /usr/share/applications 2>/dev/null || true

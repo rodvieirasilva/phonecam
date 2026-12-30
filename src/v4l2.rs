@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,11 +8,54 @@ use crate::config::{
     DEFAULT_CARD_LABEL, DEFAULT_V4L2_MAX_BUFFERS, DEFAULT_VIDEO_NR, validate_card_label,
 };
 use crate::installer::V4L2_HELPER_PATH;
-use crate::util::run_elevated;
+use crate::util::{is_sudo_auth_refusal, run_elevated, run_elevated_non_interactive};
+use std::os::unix::io::AsRawFd;
+use std::time::{Duration, Instant};
 
 const MODPROBE_CANDIDATES: &[&str] = &["/usr/sbin/modprobe", "/sbin/modprobe", "/usr/bin/modprobe"];
 const RMMOD_CANDIDATES: &[&str] = &["/usr/sbin/rmmod", "/sbin/rmmod", "/usr/bin/rmmod"];
 const CHMOD_CANDIDATES: &[&str] = &["/usr/bin/chmod", "/bin/chmod"];
+// Linux V4L2 VIDIOC_QUERYCAP ioctl (_IOR('V', 0, struct v4l2_capability) = 104 bytes)
+const VIDIOC_QUERYCAP: libc::c_ulong = 0x8068_5600;
+const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
+const V4L2_CAP_DEVICE_CAPS: u32 = 0x8000_0000;
+
+/// Check via V4L2 `VIDIOC_QUERYCAP` whether `dev_path` currently exposes `V4L2_CAP_VIDEO_CAPTURE`.
+/// With `v4l2loopback` (`exclusive_caps=1`), this is `false` until a producer writes its first frame.
+pub fn is_capture_ready(dev_path: &str) -> bool {
+    let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(dev_path) else {
+        return false;
+    };
+    let mut buf = [0u8; 104];
+    #[allow(clippy::useless_conversion)]
+    let ret = unsafe { libc::ioctl(file.as_raw_fd(), VIDIOC_QUERYCAP as _, buf.as_mut_ptr()) };
+    if ret != 0 {
+        return false;
+    }
+    let caps = u32::from_ne_bytes([buf[84], buf[85], buf[86], buf[87]]);
+    let dev_caps = u32::from_ne_bytes([buf[88], buf[89], buf[90], buf[91]]);
+    let effective = if (caps & V4L2_CAP_DEVICE_CAPS) != 0 {
+        dev_caps
+    } else {
+        caps
+    };
+    (effective & V4L2_CAP_VIDEO_CAPTURE) != 0
+}
+
+/// Poll `is_capture_ready(dev_path)` until the virtual webcam starts advertising capture frames
+/// or `timeout` elapses.
+pub fn wait_for_capture_ready(dev_path: &str, timeout: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if is_capture_ready(dev_path) {
+            return true;
+        }
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
 /// Resolve a privileged system binary from trusted candidate paths, falling back to `fallback`.
 pub fn resolve_system_tool(candidates: &[&str], fallback: &str) -> String {
@@ -82,12 +125,12 @@ fn elevate_chmod_device(video_nr: u32, dev_path: &str) -> Result<String> {
     run_elevated(&chmod_bin, &["666", dev_path])
 }
 
-fn elevate_unload_module() -> Result<String> {
+fn elevate_unload_module_non_interactive() -> Result<String> {
     if has_v4l2_helper() {
-        return run_elevated(V4L2_HELPER_PATH, &["unload"]);
+        return run_elevated_non_interactive(V4L2_HELPER_PATH, &["unload"]);
     }
     let rmmod_bin = resolve_system_tool(RMMOD_CANDIDATES, "rmmod");
-    run_elevated(&rmmod_bin, &["v4l2loopback"])
+    run_elevated_non_interactive(&rmmod_bin, &["v4l2loopback"])
 }
 
 fn ensure_device_writable(video_nr: u32, dev_path: &str, dev_buf: &Path) -> Result<()> {
@@ -148,7 +191,7 @@ pub fn setup_loopback_device_with_buffers(
             "v4l2loopback is loaded without {}, reloading cleanly...",
             dev_path
         );
-        let _ = elevate_unload_module();
+        let _ = elevate_unload_module_non_interactive();
     }
 
     info!(
@@ -311,17 +354,23 @@ pub fn detach_loopback_device(video_nr: u32) -> Result<()> {
         );
     }
 
-    match elevate_unload_module() {
+    // Strictly non-interactive unload so Stop/window-close/TUI-exit NEVER trigger a Polkit/sudo prompt
+    match elevate_unload_module_non_interactive() {
         Ok(_) => {
             info!("Successfully unloaded v4l2loopback kernel module");
             Ok(())
         }
         Err(e) => {
-            if holders.is_some() || !is_module_loaded() {
-                warn!("rmmod v4l2loopback returned: {}", e);
+            let err_str = e.to_string();
+            if holders.is_some() || !is_module_loaded() || is_sudo_auth_refusal(&err_str) {
+                info!(
+                    "Stream stopped cleanly; skipping v4l2loopback module unload ({})",
+                    err_str
+                );
                 Ok(())
             } else {
-                Err(e).context("Failed to unload v4l2loopback kernel module")
+                warn!("rmmod v4l2loopback returned: {}", err_str);
+                Ok(())
             }
         }
     }

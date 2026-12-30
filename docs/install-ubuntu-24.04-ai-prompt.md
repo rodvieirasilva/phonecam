@@ -1,12 +1,21 @@
-# AI Installation Prompt — PhoneCam v0.3.1 on Ubuntu 24.04.5 LTS
+# AI Installation Prompt — PhoneCam v0.3.2 on Ubuntu 24.04.5 LTS
 
-> **How to use:** Paste this entire file (or give it to your AI coding assistant on your Ubuntu 24.04.5 LTS machine) along with `phonecam_0.3.1_amd64.deb` (optional — the AI can also download it directly from GitHub Releases).
+> **How to use:** Paste this entire file (or give it to your AI coding assistant on your Ubuntu 24.04.5 LTS machine) along with `phonecam_0.3.2_amd64.deb` (optional — the AI can also download it directly from GitHub Releases).
+>
+> **What's new in v0.3.2:** Fixes desktop **Preview** startup (waits for V4L2 `V4L2_CAP_VIDEO_CAPTURE` readiness after stream start, checks `mpv` launch health, and falls back to `ffplay` automatically) and eliminates the Polkit/`sudo` password prompt when clicking **Stop** (non-interactive teardown + `%video` sudoers rule packaged directly in the `.deb`).
+>
+> **Fast upgrade from v0.3.1:** If `scrcpy 3.x` and `v4l2loopback` are already installed and working (`phonecam doctor` already passed), just install the new `.deb` and ensure your user is in the `video` group:
+> ```bash
+> sudo apt-get install -y ./phonecam_0.3.2_amd64.deb
+> sudo usermod -aG video "$USER"
+> phonecam doctor
+> ```
 
 ---
 
 ## Prompt for the AI Assistant on Ubuntu 24.04.5 LTS
 
-Install and verify **PhoneCam v0.3.1** on this **Ubuntu 24.04.5 LTS** machine so I can use my Android smartphone (USB-C or Wi-Fi ADB) as a virtual UVC webcam (`/dev/video10`) in Chrome, Brave, Firefox, OBS, Discord, Zoom, and Google Meet.
+Install and verify **PhoneCam v0.3.2** on this **Ubuntu 24.04.5 LTS** machine so I can use my Android smartphone (USB-C or Wi-Fi ADB) as a virtual UVC webcam (`/dev/video10`) in Chrome, Brave, Firefox, OBS, Discord, Zoom, and Google Meet.
 
 Follow these exact steps and stop to ask me only if a sudo password or UEFI Secure Boot MOK enrollment/reboot is required:
 
@@ -17,22 +26,22 @@ Follow these exact steps and stop to ask me only if a sudo password or UEFI Secu
 
 ---
 
-### Step 1 — Obtain the Final Installation Resources (`v0.3.1`)
+### Step 1 — Obtain the Final Installation Resources (`v0.3.2`)
 
-Check if `phonecam_0.3.1_amd64.deb` (or `phonecam_0.3.1_arm64.deb` on ARM64) and `install-ubuntu-deps.sh` are already in the current directory or `~/Downloads`. If not, download them directly from GitHub Release `v0.3.1`:
+Check if `phonecam_0.3.2_amd64.deb` (or `phonecam_0.3.2_arm64.deb` on ARM64) and `install-ubuntu-deps.sh` are already in the current directory or `~/Downloads`. If not, download them directly from GitHub Release `v0.3.2`:
 
 ```bash
 mkdir -p /tmp/phonecam-install && cd /tmp/phonecam-install
 ARCH="$(dpkg --print-architecture)" # amd64 or arm64
 
 # 1. Download Ubuntu 24.04 .deb package + SHA-256 checksum
-curl -fsSL -O "https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.1/phonecam_0.3.1_${ARCH}.deb"
-curl -fsSL -O "https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.1/phonecam_0.3.1_${ARCH}.deb.sha256"
-sha256sum -c "phonecam_0.3.1_${ARCH}.deb.sha256"
+curl -fsSL -O "https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.2/phonecam_0.3.2_${ARCH}.deb"
+curl -fsSL -O "https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.2/phonecam_0.3.2_${ARCH}.deb.sha256"
+sha256sum -c "phonecam_0.3.2_${ARCH}.deb.sha256"
 
 # 2. Download the Ubuntu 24.04.5 dependency & scrcpy 3.x installer script
 curl -fsSL -o install-ubuntu-deps.sh \
-  "https://raw.githubusercontent.com/rodvieirasilva/phonecam/v0.3.1/scripts/install-ubuntu-deps.sh"
+  "https://raw.githubusercontent.com/rodvieirasilva/phonecam/v0.3.2/scripts/install-ubuntu-deps.sh"
 chmod +x install-ubuntu-deps.sh
 ```
 
@@ -62,7 +71,7 @@ Install the `.deb` package via `apt`:
 ```bash
 ARCH="$(dpkg --print-architecture)"
 sudo apt-get update
-sudo apt-get install -y "./phonecam_0.3.1_${ARCH}.deb"
+sudo apt-get install -y "./phonecam_0.3.2_${ARCH}.deb"
 ```
 
 Configure passwordless `/dev/video10` management (creates `/etc/sudoers.d/phonecam-v4l2loopback` scoped strictly to `/usr/local/libexec/phonecam-v4l2-ctl {load|unload|chmod}`, adds your user to the `video` group, and configures udev/modprobe):

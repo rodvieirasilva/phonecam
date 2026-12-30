@@ -170,10 +170,15 @@ pub(crate) fn install_system_files(bin_path: &Path, user_desktop: &Path) -> Resu
         fs::write(&tmp_helper, V4L2_HELPER_SCRIPT)?;
 
         // Wildcard-free sudoers rules referencing only the root-owned fixed-subcommand helper.
+        // Authorize both the installing user and the `video` group so managed/multi-user
+        // workstations (e.g. admin account installing for a desktop user) never prompt on Stop.
         let sudoers_content = format!(
             "{user} ALL=(ALL) NOPASSWD: {helper} load\n\
              {user} ALL=(ALL) NOPASSWD: {helper} unload\n\
-             {user} ALL=(ALL) NOPASSWD: {helper} chmod\n",
+             {user} ALL=(ALL) NOPASSWD: {helper} chmod\n\
+             %video ALL=(ALL) NOPASSWD: {helper} load\n\
+             %video ALL=(ALL) NOPASSWD: {helper} unload\n\
+             %video ALL=(ALL) NOPASSWD: {helper} chmod\n",
             user = current_user,
             helper = V4L2_HELPER_PATH
         );

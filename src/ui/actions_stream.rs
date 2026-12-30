@@ -4,27 +4,70 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::config::{AppConfig, UserStateConfig};
-use crate::pipeline::spawn_preview_viewer;
+use crate::pipeline::spawn_preview_viewer_checked;
 use crate::ui::client::LocalApiClient;
 use crate::ui::widgets::UiWidgets;
 
-fn replace_preview_child(
-    slot: &RefCell<Option<std::process::Child>>,
-    next: Option<std::process::Child>,
-    logs_row: Option<adw::ActionRow>,
+fn launch_preview_async(
+    dev_path: String,
+    preview_slot: Rc<RefCell<Option<std::process::Child>>>,
+    preview_launching: Arc<AtomicBool>,
+    logs_row_weak: glib::WeakRef<adw::ActionRow>,
+    btn_preview_weak: glib::WeakRef<gtk4::Button>,
 ) {
-    if let Some(mut old) = slot.borrow_mut().take() {
-        let _ = old.kill();
-        let _ = old.wait();
+    if preview_launching.swap(true, Ordering::SeqCst) {
+        return;
     }
-    if next.is_none()
-        && let Some(row) = logs_row
-    {
-        row.set_subtitle("Preview unavailable: install mpv or ffplay");
+    if let Some(row) = logs_row_weak.upgrade() {
+        row.set_subtitle("Opening preview window (waiting for video frames)...");
     }
-    *slot.borrow_mut() = next;
+    if let Some(btn) = btn_preview_weak.upgrade() {
+        btn.set_sensitive(false);
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = spawn_preview_viewer_checked(&dev_path, Duration::from_secs(6));
+        let _ = tx.send(res);
+    });
+
+    glib::timeout_add_local(Duration::from_millis(40), move || match rx.try_recv() {
+        Ok(res) => {
+            preview_launching.store(false, Ordering::SeqCst);
+            if let Some(btn) = btn_preview_weak.upgrade() {
+                btn.set_sensitive(true);
+            }
+            match res {
+                Ok(child) => {
+                    if let Some(mut old) = preview_slot.borrow_mut().take() {
+                        let _ = old.kill();
+                        let _ = old.wait();
+                    }
+                    *preview_slot.borrow_mut() = Some(child);
+                    if let Some(row) = logs_row_weak.upgrade() {
+                        row.set_subtitle("Preview window active");
+                    }
+                }
+                Err(err) => {
+                    if let Some(row) = logs_row_weak.upgrade() {
+                        row.set_subtitle(&glib::markup_escape_text(&err));
+                    }
+                }
+            }
+            glib::ControlFlow::Break
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            preview_launching.store(false, Ordering::SeqCst);
+            if let Some(btn) = btn_preview_weak.upgrade() {
+                btn.set_sensitive(true);
+            }
+            glib::ControlFlow::Break
+        }
+    });
 }
 
 pub fn wire_stream_and_preview_actions(
@@ -36,6 +79,7 @@ pub fn wire_stream_and_preview_actions(
     trigger_poll: Rc<dyn Fn(bool)>,
 ) -> Rc<RefCell<Option<std::process::Child>>> {
     let btn_action_weak = ui.btn_stream_action.downgrade();
+    let btn_preview_weak = ui.btn_preview.downgrade();
     let combo_rot_weak = ui.combo_rotation.downgrade();
     let switch_fliph_weak = ui.switch_flip_h.downgrade();
     let switch_inv_weak = ui.switch_invert.downgrade();
@@ -48,10 +92,18 @@ pub fn wire_stream_and_preview_actions(
     let stream_row_weak = ui.stream_row.downgrade();
     let logs_row_weak = ui.logs_row.downgrade();
 
+    let preview_child: Rc<RefCell<Option<std::process::Child>>> = Rc::new(RefCell::new(None));
+    let open_preview_after_start = Arc::new(AtomicBool::new(false));
+    let preview_launching = Arc::new(AtomicBool::new(false));
+
     let is_streaming = is_streaming_state.clone();
     let action_in_flight = Arc::new(AtomicBool::new(false));
     let client = api_client.clone();
     let base_cfg = runtime_cfg.clone();
+    let pc_for_start = preview_child.clone();
+    let pending_prev_for_start = open_preview_after_start.clone();
+    let launching_for_start = preview_launching.clone();
+    let dev_path_for_start = runtime_cfg.video_device_path();
 
     let start_stop_handler: Rc<dyn Fn()> = Rc::new(move || {
         if action_in_flight.swap(true, Ordering::SeqCst) {
@@ -62,6 +114,11 @@ pub fn wire_stream_and_preview_actions(
         }
 
         if is_streaming.load(Ordering::SeqCst) {
+            pending_prev_for_start.store(false, Ordering::SeqCst);
+            if let Some(mut child) = pc_for_start.borrow_mut().take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             let in_flight_cb = action_in_flight.clone();
             let streaming_cb = is_streaming.clone();
             let btn_cb = btn_action_weak.clone();
@@ -167,10 +224,16 @@ pub fn wire_stream_and_preview_actions(
         let in_flight_cb = action_in_flight.clone();
         let streaming_cb = is_streaming.clone();
         let btn_cb = btn_action_weak.clone();
+        let btn_prev_cb = btn_preview_weak.clone();
         let stream_row_cb = stream_row_weak.clone();
         let logs_cb = logs_row_weak.clone();
         let wifi_st_cb = wifi_status_weak.clone();
         let poll_cb = trigger_poll.clone();
+        let pc_cb = pc_for_start.clone();
+        let pending_prev_cb = pending_prev_for_start.clone();
+        let launching_cb = launching_for_start.clone();
+        let dev_cb = dev_path_for_start.clone();
+
         client.post_async("/api/start", Some(payload), move |res| {
             in_flight_cb.store(false, Ordering::SeqCst);
             if let Some(btn) = btn_cb.upgrade() {
@@ -180,8 +243,12 @@ pub fn wire_stream_and_preview_actions(
                 Ok(_) => {
                     streaming_cb.store(true, Ordering::SeqCst);
                     poll_cb(false);
+                    if pending_prev_cb.swap(false, Ordering::SeqCst) {
+                        launch_preview_async(dev_cb, pc_cb, launching_cb, logs_cb, btn_prev_cb);
+                    }
                 }
                 Err(err) => {
+                    pending_prev_cb.store(false, Ordering::SeqCst);
                     streaming_cb.store(false, Ordering::SeqCst);
                     if let Some(s_row) = stream_row_cb.upgrade() {
                         s_row.set_title("STREAM START FAILED");
@@ -201,12 +268,10 @@ pub fn wire_stream_and_preview_actions(
     let ssh_clone = start_stop_handler.clone();
     ui.btn_stream_action.connect_clicked(move |_| ssh_clone());
 
-    let preview_child: Rc<RefCell<Option<std::process::Child>>> = Rc::new(RefCell::new(None));
-    let preview_pending = Arc::new(AtomicBool::new(false));
     let pc = preview_child.clone();
     let preview_dev_path = runtime_cfg.video_device_path();
-    let startup_wait_ms = runtime_cfg.startup_wait_ms;
     let logs_for_preview = ui.logs_row.downgrade();
+    let btn_prev_for_click = ui.btn_preview.downgrade();
 
     ui.btn_preview.connect_clicked(move |_| {
         if let Some(mut child) = pc.borrow_mut().take()
@@ -214,28 +279,25 @@ pub fn wire_stream_and_preview_actions(
         {
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(row) = logs_for_preview.upgrade() {
+                row.set_subtitle("Preview closed");
+            }
             return;
         }
         if is_streaming_state.load(Ordering::SeqCst) {
-            let child = spawn_preview_viewer(&preview_dev_path);
-            replace_preview_child(&pc, child, logs_for_preview.upgrade());
-        } else if !preview_pending.swap(true, Ordering::SeqCst) {
-            start_stop_handler();
-            let pc_ref = pc.clone();
-            let pending_ref = preview_pending.clone();
-            let dev_clone = preview_dev_path.clone();
-            let streaming_ref = is_streaming_state.clone();
-            let logs_cb = logs_for_preview.clone();
-            glib::timeout_add_local_once(
-                std::time::Duration::from_millis(startup_wait_ms),
-                move || {
-                    pending_ref.store(false, Ordering::SeqCst);
-                    if streaming_ref.load(Ordering::SeqCst) {
-                        let child = spawn_preview_viewer(&dev_clone);
-                        replace_preview_child(&pc_ref, child, logs_cb.upgrade());
-                    }
-                },
+            launch_preview_async(
+                preview_dev_path.clone(),
+                pc.clone(),
+                preview_launching.clone(),
+                logs_for_preview.clone(),
+                btn_prev_for_click.clone(),
             );
+        } else {
+            open_preview_after_start.store(true, Ordering::SeqCst);
+            if let Some(row) = logs_for_preview.upgrade() {
+                row.set_subtitle("Starting webcam stream for preview...");
+            }
+            start_stop_handler();
         }
     });
 

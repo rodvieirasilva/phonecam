@@ -11,7 +11,9 @@ use tracing::{info, warn};
 
 use crate::config::AppConfig;
 use crate::v4l2::{detach_loopback_device, setup_loopback_device_with_buffers};
-pub use args::{build_ffmpeg_invert_args, build_scrcpy_args, spawn_preview_viewer};
+pub use args::{
+    build_ffmpeg_invert_args, build_scrcpy_args, spawn_preview_viewer, spawn_preview_viewer_checked,
+};
 
 const MAX_LOG_READ_BYTES: u64 = 128 * 1024;
 

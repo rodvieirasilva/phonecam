@@ -78,6 +78,35 @@ pub fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<
     })
 }
 
+/// Execute a privileged command strictly non-interactively (direct root or passwordless `sudo -n`).
+/// Never triggers graphical Polkit (`pkexec`), `run0`, or interactive password prompts — safe for
+/// teardown paths (`Stop`, window close, TUI exit, signals, panic hooks).
+pub fn run_elevated_non_interactive(cmd: &str, args: &[&str]) -> Result<String> {
+    if unsafe { libc::geteuid() } == 0 {
+        let output = Command::new(cmd)
+            .args(args)
+            .output()
+            .with_context(|| format!("Failed to run root command: {} {:?}", cmd, args))?;
+        if output.status.success() {
+            return Ok(String::from_utf8_lossy(&output.stdout).to_string());
+        }
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        anyhow::bail!("Command failed ({}): {}", output.status, err);
+    }
+
+    let res = Command::new("sudo")
+        .arg("-n")
+        .arg(cmd)
+        .args(args)
+        .output()
+        .with_context(|| format!("Failed to invoke sudo -n {} {:?}", cmd, args))?;
+    if res.status.success() {
+        return Ok(String::from_utf8_lossy(&res.stdout).to_string());
+    }
+    let stderr = String::from_utf8_lossy(&res.stderr).trim().to_string();
+    anyhow::bail!("Non-interactive sudo failed ({}): {}", res.status, stderr);
+}
+
 /// Executes a command with elevated privileges using:
 /// 1. Direct execution if already root (euid == 0)
 /// 2. Passwordless sudo (`sudo -n`) - fastest, zero prompts when installed via sudoers
