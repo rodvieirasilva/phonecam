@@ -161,6 +161,15 @@ fn test_cli_subcommands() {
 
     let cli_version = Cli::try_parse_from(["phonecam", "version", "--json"]).unwrap();
     assert_eq!(cli_version.command, Some(Commands::Version { json: true }));
+
+    let cli_doctor = Cli::try_parse_from(["phonecam", "doctor"]).unwrap();
+    assert_eq!(cli_doctor.command, Some(Commands::Doctor { json: false }));
+
+    let cli_doctor_json = Cli::try_parse_from(["phonecam", "doctor", "--json"]).unwrap();
+    assert_eq!(
+        cli_doctor_json.command,
+        Some(Commands::Doctor { json: true })
+    );
 }
 
 #[test]

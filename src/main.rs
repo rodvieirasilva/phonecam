@@ -53,9 +53,7 @@ async fn async_main() -> Result<()> {
         Err(e) => {
             eprintln!("{}", e);
             if !cli.tui && !cli.start {
-                let _ = Command::new("hyprctl")
-                    .args(["dispatch", "focuswindow", "PhoneCam"])
-                    .output();
+                focus_existing_gui_window();
             }
             std::process::exit(1);
         }
@@ -80,6 +78,28 @@ async fn async_main() -> Result<()> {
     }
 
     run_gui(config).await
+}
+
+fn focus_existing_gui_window() {
+    if which::which("hyprctl").is_ok() {
+        let _ = Command::new("hyprctl")
+            .args(["dispatch", "focuswindow", "PhoneCam"])
+            .output();
+    } else if which::which("gdbus").is_ok() {
+        let _ = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "com.omarchy.phonecam",
+                "--object-path",
+                "/com/omarchy/phonecam",
+                "--method",
+                "org.freedesktop.Application.Activate",
+                "{}",
+            ])
+            .output();
+    }
 }
 
 fn spawn_signal_flag() -> Arc<AtomicBool> {

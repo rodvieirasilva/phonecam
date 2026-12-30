@@ -1,4 +1,5 @@
-use phonecam::installer::Installer;
+use phonecam::installer::{Installer, render_user_desktop_entry};
+use std::path::Path;
 
 #[test]
 fn test_installer_validate_templates() {
@@ -40,12 +41,13 @@ fn test_installer_install_and_uninstall_lifecycle() {
     let bin_content = std::fs::read(&installed_bin).unwrap();
     assert_eq!(bin_content, b"fake-phonecam-elf-binary");
 
-    // Verify desktop file
+    // Verify desktop file uses absolute path to user binary
     let desktop_file = temp_dir.join(".local/share/applications/phonecam.desktop");
     assert!(desktop_file.exists());
     let desktop_content = std::fs::read_to_string(&desktop_file).unwrap();
     assert!(desktop_content.contains("[Desktop Entry]"));
     assert!(desktop_content.contains("Name=PhoneCam"));
+    assert!(desktop_content.contains(&format!("Exec={}", installed_bin.display())));
 
     // Verify icons
     let icon_svg = temp_dir.join(".local/share/icons/hicolor/scalable/apps/phonecam.svg");
@@ -95,4 +97,14 @@ fn test_installer_uninstall_empty_directory() {
 fn test_installer_dry_run_modes() {
     assert!(Installer::install_with_options(false, true).is_ok());
     assert!(Installer::uninstall_with_options(false, true).is_ok());
+}
+
+#[test]
+fn test_render_user_desktop_entry_rewrites_exec() {
+    let plain = render_user_desktop_entry(Path::new("/home/alice/.local/bin/phonecam"));
+    assert!(plain.contains("Exec=/home/alice/.local/bin/phonecam\n"));
+    assert!(!plain.contains("Exec=phonecam\n"));
+
+    let spaced = render_user_desktop_entry(Path::new("/home/alice smith/.local/bin/phonecam"));
+    assert!(spaced.contains("Exec=\"/home/alice smith/.local/bin/phonecam\"\n"));
 }

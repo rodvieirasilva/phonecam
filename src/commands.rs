@@ -94,6 +94,19 @@ pub fn handle_one_shot(cli: &Cli, user_cfg: &UserStateConfig) -> Result<bool> {
                 }
                 return Ok(true);
             }
+            Commands::Doctor { json } => {
+                let video_nr = cli.video_nr.unwrap_or(user_cfg.video_nr);
+                let report = crate::doctor::run_doctor(video_nr);
+                if *json || cli.json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    print!("{}", report.render_human());
+                }
+                if !report.ok {
+                    std::process::exit(1);
+                }
+                return Ok(true);
+            }
             Commands::Install { user, dry_run } => {
                 crate::installer::Installer::install_with_options(!*user, *dry_run)?;
                 return Ok(true);

@@ -7,8 +7,11 @@ use std::time::Duration;
 
 use crate::config::validate_wifi_address;
 use crate::util::run_command_with_timeout;
-pub use parse::{parse_adb_devices, parse_battery_info, parse_scrcpy_cameras};
+pub use parse::{
+    parse_adb_devices, parse_battery_info, parse_scrcpy_cameras, parse_scrcpy_version,
+};
 
+pub const MIN_SCRCPY_MAJOR: u32 = 3;
 const ADB_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 const ADB_NET_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -119,6 +122,44 @@ fn get_battery(serial: &str) -> (Option<u32>, Option<bool>) {
     } else {
         (None, None)
     }
+}
+
+/// Verify that `scrcpy` is installed and meets the minimum version requirement (`>= 3.0`).
+/// Returns `Ok(None)` if `scrcpy --version` does not emit a parseable `scrcpy X.Y` header
+/// (for example, synthetic mock scripts in E2E tests).
+pub fn check_scrcpy_version() -> Result<Option<(u32, u32, u32)>> {
+    if which::which("scrcpy").is_err() {
+        anyhow::bail!(
+            "scrcpy is not installed (PhoneCam requires scrcpy >= 3.0 for camera streaming). \
+             Run ./scripts/install-ubuntu-deps.sh or install scrcpy 3.x from https://github.com/Genymobile/scrcpy"
+        );
+    }
+
+    let mut cmd = Command::new("scrcpy");
+    cmd.arg("--version");
+    let output = run_command_with_timeout(&mut cmd, ADB_CMD_TIMEOUT)
+        .context("Failed to execute 'scrcpy --version'")?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    if let Some((maj, min, patch)) = parse_scrcpy_version(&combined) {
+        if maj < MIN_SCRCPY_MAJOR {
+            anyhow::bail!(
+                "scrcpy {}.{}.{} is too old (PhoneCam requires scrcpy >= 3.0 for camera streaming; \
+                 Ubuntu 24.04 apt ships 1.25). Run ./scripts/install-ubuntu-deps.sh or install scrcpy 3.x \
+                 from https://github.com/Genymobile/scrcpy",
+                maj,
+                min,
+                patch
+            );
+        }
+        return Ok(Some((maj, min, patch)));
+    }
+
+    Ok(None)
 }
 
 /// Enumerate available phone cameras via scrcpy

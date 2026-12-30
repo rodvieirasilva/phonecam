@@ -1,4 +1,6 @@
-use phonecam::adb::{DeviceStatus, parse_adb_devices, parse_battery_info, parse_scrcpy_cameras};
+use phonecam::adb::{
+    DeviceStatus, parse_adb_devices, parse_battery_info, parse_scrcpy_cameras, parse_scrcpy_version,
+};
 
 #[test]
 fn test_parse_adb_devices_connected() {
@@ -143,4 +145,20 @@ fn test_parse_scrcpy_cameras_malformed_parens_does_not_panic() {
     let cams = parse_scrcpy_cameras(malformed);
     assert_eq!(cams.len(), 1);
     assert_eq!(cams[0].resolution, "1920x1080");
+}
+
+#[test]
+fn test_parse_scrcpy_version_variants() {
+    assert_eq!(
+        parse_scrcpy_version("scrcpy 3.1 <https://github.com/Genymobile/scrcpy>\nDependencies:"),
+        Some((3, 1, 0))
+    );
+    assert_eq!(
+        parse_scrcpy_version("scrcpy 3.2.1 <https://github.com/Genymobile/scrcpy>"),
+        Some((3, 2, 1))
+    );
+    assert_eq!(parse_scrcpy_version("scrcpy 1.25"), Some((1, 25, 0)));
+    assert_eq!(parse_scrcpy_version("scrcpy v3.0-rc1"), Some((3, 0, 0)));
+    assert_eq!(parse_scrcpy_version("mock script with no header"), None);
+    assert_eq!(parse_scrcpy_version(""), None);
 }

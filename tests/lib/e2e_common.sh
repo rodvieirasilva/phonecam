@@ -24,6 +24,22 @@ detect_magick_bin() {
     fi
 }
 
+resolve_sys_bin() {
+    local name="$1"
+    local candidate
+    if command -v "$name" >/dev/null 2>&1; then
+        command -v "$name"
+        return 0
+    fi
+    for candidate in "/usr/sbin/${name}" "/sbin/${name}" "/usr/bin/${name}" "/bin/${name}"; do
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 ensure_video10_device() {
     if [ ! -c /dev/video10 ]; then
         echo "==> Setting up /dev/video10 loopback device..." >&2
@@ -32,8 +48,11 @@ ensure_video10_device() {
             sudo -n /usr/local/libexec/phonecam-v4l2-ctl chmod 2>/dev/null || true
         fi
         if [ ! -c /dev/video10 ]; then
-            sudo -n modprobe v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2 2>/dev/null || true
-            sudo -n chmod 666 /dev/video10 2>/dev/null || true
+            local modprobe_bin chmod_bin
+            modprobe_bin="$(resolve_sys_bin modprobe || printf '%s\n' modprobe)"
+            chmod_bin="$(resolve_sys_bin chmod || printf '%s\n' chmod)"
+            sudo -n "$modprobe_bin" v4l2loopback video_nr=10 card_label="PhoneCam Virtual Camera" exclusive_caps=1 max_buffers=2 2>/dev/null || true
+            sudo -n "$chmod_bin" 666 /dev/video10 2>/dev/null || true
         fi
     fi
     [ -c /dev/video10 ]

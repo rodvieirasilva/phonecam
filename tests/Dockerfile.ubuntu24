@@ -1,0 +1,90 @@
+# ==============================================================================
+# tests/Dockerfile.ubuntu24 - Ubuntu 24.04 LTS Two-Stage Build & Clean Runtime E2E
+# ==============================================================================
+# Stage 1 (builder): Compiles PhoneCam (Rust 2024) on Ubuntu 24.04, runs the full
+#   Rust + GTK4/Libadwaita test suite under Xvfb, and builds the native .deb.
+# Stage 2 (runtime): Clean ubuntu:24.04 image (no rustc, no -dev packages) that
+#   installs the generated .deb via apt-get and verifies runtime ABI, scrcpy 1.25
+#   rejection, /usr/sbin helper resolution, non-root user install, and dpkg purge.
+# ==============================================================================
+
+FROM ubuntu:24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV CARGO_TERM_COLOR=always
+
+RUN apt-get update \
+      -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 && \
+    apt-get install -y --no-install-recommends \
+      -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+      build-essential \
+      ca-certificates \
+      curl \
+      pkg-config \
+      libgtk-4-dev \
+      libadwaita-1-dev \
+      libv4l-dev \
+      dpkg-dev \
+      xvfb \
+      adb \
+      ffmpeg \
+      desktop-file-utils \
+      python3 \
+      git && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install Rust >= 1.85 via rustup (Ubuntu 24.04 apt rustc 1.75 cannot compile Rust 2024)
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --profile minimal --default-toolchain stable
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock build.rs config.example.toml LICENSE README.md AGENTS.md RELEASE.md mise.toml ./
+COPY .cargo ./.cargo
+COPY assets ./assets
+COPY docs ./docs
+COPY pkgbuild ./pkgbuild
+COPY scripts ./scripts
+COPY src ./src
+COPY tests ./tests
+
+# 1. Verify release build (--locked) on Ubuntu 24.04
+RUN cargo build --release --locked
+
+# 2. Verify full Rust unit, integration, and GTK4/Libadwaita UI tests natively on Ubuntu 24.04
+RUN xvfb-run -a cargo test --all-targets
+
+# 3. Build native Ubuntu .deb package
+RUN ./scripts/build-deb.sh --out-dir /src/dist
+
+# ==============================================================================
+# Stage 2: Clean Ubuntu 24.04 Runtime Verification Image (no Rust, no -dev pkgs)
+# ==============================================================================
+FROM ubuntu:24.04 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+COPY --from=builder /src/dist/*.deb /tmp/phonecam.deb
+COPY --from=builder /src/Cargo.toml /opt/phonecam-e2e/Cargo.toml
+COPY --from=builder /src/scripts/install-ubuntu-deps.sh /opt/phonecam-e2e/scripts/install-ubuntu-deps.sh
+COPY --from=builder /src/tests/ubuntu24-container-verify.sh /usr/local/bin/ubuntu24-container-verify.sh
+
+# Install the built .deb via apt (resolving all runtime Depends from real Ubuntu 24.04 repos)
+# plus Ubuntu 24.04's real apt scrcpy (1.25) so we test actual scrcpy < 3.0 rejection.
+RUN apt-get update \
+      -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 && \
+    apt-get install -y --no-install-recommends \
+      -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+      /tmp/phonecam.deb \
+      ca-certificates \
+      desktop-file-utils \
+      kmod \
+      python3 \
+      scrcpy \
+      sudo \
+      udev \
+      xvfb && \
+    rm -rf /var/lib/apt/lists/* && \
+    chmod +x /usr/local/bin/ubuntu24-container-verify.sh /opt/phonecam-e2e/scripts/install-ubuntu-deps.sh
+
+CMD ["/usr/local/bin/ubuntu24-container-verify.sh"]

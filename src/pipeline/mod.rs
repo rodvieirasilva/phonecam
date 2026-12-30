@@ -143,6 +143,11 @@ impl StreamManager {
         config.validate()?;
         self.stop_stream_processes();
 
+        if let Err(e) = crate::adb::check_scrcpy_version() {
+            self.state = StreamState::Error(e.to_string());
+            return Err(e);
+        }
+
         let target_log = config.resolved_log_file();
         let dev_path = match setup_loopback_device_with_buffers(
             config.video_nr,

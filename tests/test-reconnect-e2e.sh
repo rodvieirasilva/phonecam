@@ -114,6 +114,10 @@ chmod +x "$MOCK_BIN_DIR/adb"
 # 3. Create Mock scrcpy that streams current token from TOKEN_FILE at 1280x720
 cat << 'EOF' > "$MOCK_BIN_DIR/scrcpy"
 #!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then
+    echo "scrcpy 3.1 <https://github.com/Genymobile/scrcpy>"
+    exit 0
+fi
 TOKEN_FILE="$(dirname "$0")/../current_token"
 STATE_FILE="$(dirname "$0")/../phone_connected"
 TMP_BASE="$(dirname "$0")/.."

@@ -54,6 +54,12 @@ else
     fail "CLI uninstall --help failed"
 fi
 
+if "$PHONECAM_BIN" doctor --help >/dev/null 2>&1; then
+    pass "CLI doctor --help executed successfully"
+else
+    fail "CLI doctor --help failed"
+fi
+
 if "$PHONECAM_BIN" install --user --dry-run >/dev/null 2>&1; then
     pass "CLI install --user --dry-run executed successfully"
 else
@@ -174,10 +180,13 @@ REQUIRED_FILES=(
     "pkgbuild/PKGBUILD"
     "pkgbuild/phonecam.desktop"
     "scripts/capture-screenshot.sh"
+    "scripts/install-ubuntu-deps.sh"
+    "scripts/build-deb.sh"
     "assets/icon.png"
     "src/lib.rs"
     "src/main.rs"
     "src/commands.rs"
+    "src/doctor.rs"
     "src/adb/mod.rs"
     "src/config/mod.rs"
     "src/installer/mod.rs"
@@ -210,6 +219,9 @@ REQUIRED_FILES=(
     "tests/test-perf-e2e.sh"
     "tests/test-browser-e2e.sh"
     "tests/test-reconnect-e2e.sh"
+    "tests/Dockerfile.ubuntu24"
+    "tests/ubuntu24-container-verify.sh"
+    "tests/test-ubuntu24-docker-e2e.sh"
     "tests/webcam-test.html"
     "tests/test-ui.sh"
 )
@@ -227,11 +239,11 @@ echo "==> Step 6: Testing Sudoers syntax..."
 TMP_SUDOERS=$(mktemp "${TMPDIR:-/tmp}/phonecam_sudoers_XXXXXX")
 printf 'ALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl load\nALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl unload\nALL ALL=(ALL) NOPASSWD: /usr/local/libexec/phonecam-v4l2-ctl chmod\n' > "$TMP_SUDOERS"
 chmod 0440 "$TMP_SUDOERS" || true
-if command -v visudo >/dev/null 2>&1; then
-    if visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1 || sudo -n visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1; then
+if VISUDO_BIN="$(resolve_sys_bin visudo)"; then
+    if "$VISUDO_BIN" -c -f "$TMP_SUDOERS" >/dev/null 2>&1 || sudo -n "$VISUDO_BIN" -c -f "$TMP_SUDOERS" >/dev/null 2>&1; then
         pass "Sudoers syntax is valid"
     else
-        VISUDO_ERR="$(visudo -c -f "$TMP_SUDOERS" 2>&1 || true)"
+        VISUDO_ERR="$("$VISUDO_BIN" -c -f "$TMP_SUDOERS" 2>&1 || true)"
         if grep -qiE "permission denied|unable to open" <<< "$VISUDO_ERR"; then
             pass "Sudoers syntax skipped (unprivileged visudo cannot read temp file)"
         else

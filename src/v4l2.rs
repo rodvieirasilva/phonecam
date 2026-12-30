@@ -10,6 +10,42 @@ use crate::config::{
 use crate::installer::V4L2_HELPER_PATH;
 use crate::util::run_elevated;
 
+const MODPROBE_CANDIDATES: &[&str] = &["/usr/sbin/modprobe", "/sbin/modprobe", "/usr/bin/modprobe"];
+const RMMOD_CANDIDATES: &[&str] = &["/usr/sbin/rmmod", "/sbin/rmmod", "/usr/bin/rmmod"];
+const CHMOD_CANDIDATES: &[&str] = &["/usr/bin/chmod", "/bin/chmod"];
+
+/// Resolve a privileged system binary from trusted candidate paths, falling back to `fallback`.
+pub fn resolve_system_tool(candidates: &[&str], fallback: &str) -> String {
+    for candidate in candidates {
+        if Path::new(candidate).is_file() {
+            return (*candidate).to_string();
+        }
+    }
+    fallback.to_string()
+}
+
+/// Append actionable distro-aware guidance for `modprobe v4l2loopback` failures.
+pub fn format_modprobe_error_hint(err: &str) -> String {
+    let trimmed = err.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("key was rejected by service")
+        || lower.contains("required key not available")
+        || lower.contains("operation not permitted")
+    {
+        format!(
+            "{} — UEFI Secure Boot may be blocking the unsigned v4l2loopback DKMS module. \
+             Check `mokutil --sb-state`, enroll a MOK key (`sudo update-secureboot-policy --enroll-key`), \
+             or disable Secure Boot in firmware.",
+            trimmed
+        )
+    } else {
+        format!(
+            "{} — Ensure `v4l2loopback-dkms` and matching kernel headers (`linux-headers-$(uname -r)`) are installed.",
+            trimmed
+        )
+    }
+}
+
 fn has_v4l2_helper() -> bool {
     Path::new(V4L2_HELPER_PATH).exists()
 }
@@ -42,14 +78,16 @@ fn elevate_chmod_device(video_nr: u32, dev_path: &str) -> Result<String> {
     if video_nr == DEFAULT_VIDEO_NR && has_v4l2_helper() {
         return run_elevated(V4L2_HELPER_PATH, &["chmod"]);
     }
-    run_elevated("/usr/bin/chmod", &["666", dev_path])
+    let chmod_bin = resolve_system_tool(CHMOD_CANDIDATES, "chmod");
+    run_elevated(&chmod_bin, &["666", dev_path])
 }
 
 fn elevate_unload_module() -> Result<String> {
     if has_v4l2_helper() {
         return run_elevated(V4L2_HELPER_PATH, &["unload"]);
     }
-    run_elevated("/usr/bin/rmmod", &["v4l2loopback"])
+    let rmmod_bin = resolve_system_tool(RMMOD_CANDIDATES, "rmmod");
+    run_elevated(&rmmod_bin, &["v4l2loopback"])
 }
 
 fn ensure_device_writable(video_nr: u32, dev_path: &str, dev_buf: &Path) -> Result<()> {
@@ -124,8 +162,9 @@ pub fn setup_loopback_device_with_buffers(
         let nr_arg = format!("video_nr={}", video_nr);
         let label_arg = format!("card_label={}", card_label);
         let buffers_arg = format!("max_buffers={}", max_buffers);
+        let modprobe_bin = resolve_system_tool(MODPROBE_CANDIDATES, "modprobe");
         run_elevated(
-            "/usr/bin/modprobe",
+            &modprobe_bin,
             &[
                 "v4l2loopback",
                 "devices=1",
@@ -136,7 +175,12 @@ pub fn setup_loopback_device_with_buffers(
             ],
         )
     }
-    .context("Failed to modprobe v4l2loopback. Is v4l2loopback-dkms installed?")?;
+    .map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to modprobe v4l2loopback: {}",
+            format_modprobe_error_hint(&e.to_string())
+        )
+    })?;
 
     info!("Module loaded: {}", output.trim());
 

@@ -24,20 +24,23 @@ PHONECAM_BIN="$(detect_phonecam_bin "$SCRIPT_DIR")"
 echo "  PhoneCam binary: $PHONECAM_BIN"
 
 BROWSER_BIN="${BROWSER_OVERRIDE:-}"
-if [ -n "$BROWSER_BIN" ] && command -v "$BROWSER_BIN" >/dev/null 2>&1; then
+if [ -n "$BROWSER_BIN" ] && { command -v "$BROWSER_BIN" >/dev/null 2>&1 || [ -x "$BROWSER_BIN" ]; }; then
     :
-elif command -v brave >/dev/null 2>&1; then
-    BROWSER_BIN="brave"
-elif command -v chromium >/dev/null 2>&1; then
-    BROWSER_BIN="chromium"
-elif command -v google-chrome >/dev/null 2>&1; then
-    BROWSER_BIN="google-chrome"
 else
-    echo "[SKIP] No Chromium-based browser (Brave / Chromium) found on this machine."
-    exit 0
+    BROWSER_BIN=""
+    for candidate in brave brave-browser chromium chromium-browser /snap/bin/chromium google-chrome; do
+        if command -v "$candidate" >/dev/null 2>&1 || [ -x "$candidate" ]; then
+            BROWSER_BIN="$candidate"
+            break
+        fi
+    done
+    if [ -z "$BROWSER_BIN" ]; then
+        echo "[SKIP] No Chromium-based browser (Brave / Chromium / Chrome) found on this machine."
+        exit 0
+    fi
 fi
 
-echo "  Browser detected: $BROWSER_BIN ($(command -v "$BROWSER_BIN"))"
+echo "  Browser detected: $BROWSER_BIN ($(command -v "$BROWSER_BIN" 2>/dev/null || printf '%s' "$BROWSER_BIN"))"
 
 if ! ensure_video10_device; then
     echo "[SKIP] /dev/video10 loopback device is not available in this environment."
@@ -61,6 +64,10 @@ create_mock_adb "$MOCK_BIN_DIR" "BROWSER001"
 
 cat << 'EOF' > "$MOCK_BIN_DIR/scrcpy"
 #!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then
+    echo "scrcpy 3.1 <https://github.com/Genymobile/scrcpy>"
+    exit 0
+fi
 SINK=""
 for arg in "$@"; do
     case "$arg" in

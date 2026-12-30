@@ -34,6 +34,10 @@ create_mock_adb "$MOCK_BIN_DIR" "FAKESAM001"
 
 cat << 'EOF' > "$MOCK_BIN_DIR/scrcpy"
 #!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then
+    echo "scrcpy 3.1 <https://github.com/Genymobile/scrcpy>"
+    exit 0
+fi
 trap "exit 0" SIGTERM SIGINT
 while true; do
     sleep 0.1

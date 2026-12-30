@@ -1,0 +1,10 @@
+target/
+dist/
+artifacts/
+release-assets/
+.git/
+.build/
+*.log
+pkgbuild/pkg/
+pkgbuild/src/
+pkgbuild/*.pkg.tar.*

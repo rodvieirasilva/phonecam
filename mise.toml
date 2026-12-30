@@ -17,6 +17,14 @@ run = "cargo build --release --locked"
 description = "Cross-compile optimized ARM64 Linux binary"
 run = 'RUSTFLAGS="-C linker=rust-lld" cargo build --target aarch64-unknown-linux-musl --release --no-default-features --locked'
 
+[tasks."build:deb"]
+description = "Build native Ubuntu/Debian .deb package from release binary"
+run = "./scripts/build-deb.sh"
+
+[tasks.doctor]
+description = "Run PhoneCam environment and dependency diagnostics"
+run = "cargo run -- doctor"
+
 [tasks."lint:sh"]
 description = "Check Bash scripts with bash -n and ShellCheck"
 run = 'for f in scripts/*.sh tests/*.sh tests/lib/*.sh pkgbuild/PKGBUILD; do bash -n "$f"; done && shellcheck -x -S warning scripts/*.sh tests/*.sh tests/lib/*.sh'
@@ -68,6 +76,10 @@ run = "./tests/test-reconnect-e2e.sh"
 [tasks."test:e2e"]
 description = "Run full system package and repository lifecycle verification"
 run = "./tests/test-package-e2e.sh"
+
+[tasks."test:ubuntu24"]
+description = "Run full Ubuntu 24.04 LTS Docker build, .deb packaging, and clean runtime E2E"
+run = "./tests/test-ubuntu24-docker-e2e.sh"
 
 [tasks.install]
 description = "Install PhoneCam binary, desktop entry, and icons locally"

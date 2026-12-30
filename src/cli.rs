@@ -44,7 +44,7 @@ pub struct Cli {
     #[arg(long)]
     pub list_cameras: bool,
 
-    /// Emit machine-readable JSON output for CLI inspection commands (--status, --list-cameras, version)
+    /// Emit machine-readable JSON output for CLI inspection commands (--status, --list-cameras, version, doctor)
     #[arg(long)]
     pub json: bool,
 
@@ -173,6 +173,12 @@ pub struct Cli {
 pub enum Commands {
     /// Print build version, commit SHA, UTC timestamp, and release URL
     Version {
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Diagnose system dependencies, scrcpy >= 3.0, v4l2loopback, and Secure Boot status
+    Doctor {
         /// Emit structured JSON output
         #[arg(long)]
         json: bool,

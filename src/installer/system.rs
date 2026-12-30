@@ -10,15 +10,33 @@ pub const V4L2_HELPER_PATH: &str = "/usr/local/libexec/phonecam-v4l2-ctl";
 
 const V4L2_HELPER_SCRIPT: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
+
+resolve_bin() {
+  local name="$1"
+  shift
+  local candidate
+  for candidate in "$@"; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  echo "phonecam-v4l2-ctl: required binary '$name' not found in trusted system paths" >&2
+  exit 127
+}
+
 case "${1:-}" in
   load)
-    exec /usr/bin/modprobe v4l2loopback
+    MODPROBE="$(resolve_bin modprobe /usr/sbin/modprobe /sbin/modprobe /usr/bin/modprobe)"
+    exec "$MODPROBE" v4l2loopback
     ;;
   unload)
-    exec /usr/bin/rmmod v4l2loopback
+    RMMOD="$(resolve_bin rmmod /usr/sbin/rmmod /sbin/rmmod /usr/bin/rmmod)"
+    exec "$RMMOD" v4l2loopback
     ;;
   chmod)
-    exec /usr/bin/chmod 666 /dev/video10
+    CHMOD="$(resolve_bin chmod /usr/bin/chmod /bin/chmod)"
+    exec "$CHMOD" 666 /dev/video10
     ;;
   *)
     echo "Usage: phonecam-v4l2-ctl {load|unload|chmod}" >&2
@@ -67,6 +85,10 @@ pub(crate) fn grant_portal_permissions() {
         "brave",
         "brave-browser",
         "chromium",
+        "chromium_chromium",
+        "firefox",
+        "google-chrome",
+        "com.obsproject.Studio",
     ] {
         let mut bus_cmd = Command::new("busctl");
         if let Ok(sudo_user) = std::env::var("SUDO_USER")
@@ -102,7 +124,15 @@ pub(crate) fn restore_sudo_ownership(home: &Path) {
         && sudo_user != "root"
         && is_valid_unix_username(&sudo_user)
     {
-        let user_group = format!("{}:{}", sudo_user, sudo_user);
+        let primary_group = Command::new("id")
+            .args(["-gn", &sudo_user])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|g| !g.is_empty() && is_valid_unix_username(g))
+            .unwrap_or_else(|| sudo_user.clone());
+        let user_group = format!("{}:{}", sudo_user, primary_group);
         let _ = Command::new("chown")
             .args(["-R", &user_group])
             .arg(home.join(".config/phonecam"))
@@ -152,6 +182,7 @@ pub(crate) fn install_system_files(bin_path: &Path, user_desktop: &Path) -> Resu
         let sys_script = format!(
             r#"#!/usr/bin/env bash
 set -euo pipefail
+export PATH="/usr/sbin:/sbin:/usr/bin:/bin:$PATH"
 BIN_PATH={bin_path}
 TMP_DESKTOP={tmp_desktop}
 TMP_SVG={tmp_svg}
@@ -225,6 +256,7 @@ pub(crate) fn uninstall_system_files() -> Result<()> {
         let sys_script = format!(
             r#"#!/usr/bin/env bash
 set -euo pipefail
+export PATH="/usr/sbin:/sbin:/usr/bin:/bin:$PATH"
 rm -f /usr/local/bin/phonecam {helper}
 rm -rf /usr/local/share/phonecam /usr/share/phonecam
 rm -f /usr/share/applications/phonecam.desktop

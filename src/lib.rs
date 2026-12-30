@@ -2,6 +2,7 @@ pub mod adb;
 pub mod cli;
 pub mod commands;
 pub mod config;
+pub mod doctor;
 pub mod installer;
 pub mod instance;
 pub mod pipeline;

@@ -59,6 +59,36 @@ pub fn parse_battery_info(output: &str) -> (Option<u32>, Option<bool>) {
     (level, charging)
 }
 
+/// Parse `scrcpy --version` output into `(major, minor, patch)`.
+/// Handles lines such as `scrcpy 3.1 <https://github.com/Genymobile/scrcpy>` or `scrcpy 1.25`.
+pub fn parse_scrcpy_version(output: &str) -> Option<(u32, u32, u32)> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("scrcpy ")
+            && let Some(ver_token) = rest.split_whitespace().next()
+        {
+            let ver_clean = ver_token
+                .trim_start_matches('v')
+                .split(['-', '+'])
+                .next()
+                .unwrap_or("");
+            let mut parts = ver_clean.split('.');
+            if let Some(major) = parts.next().and_then(|p| p.parse::<u32>().ok()) {
+                let minor = parts
+                    .next()
+                    .and_then(|p| p.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let patch = parts
+                    .next()
+                    .and_then(|p| p.parse::<u32>().ok())
+                    .unwrap_or(0);
+                return Some((major, minor, patch));
+            }
+        }
+    }
+    None
+}
+
 /// Parse camera enumeration from `scrcpy --list-cameras`
 pub fn parse_scrcpy_cameras(combined_output: &str) -> Vec<CameraInfo> {
     let mut cameras = Vec::new();

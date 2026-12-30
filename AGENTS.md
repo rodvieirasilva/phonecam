@@ -63,12 +63,15 @@ phonecam/
 │   ├── PKGBUILD              # Arch Linux package specification for Omarchy
 │   └── phonecam.desktop      # XDG Desktop application launcher
 ├── scripts/
-│   └── capture-screenshot.sh # Pixel-perfect Wayland screenshot utility
+│   ├── capture-screenshot.sh # Pixel-perfect Wayland screenshot utility
+│   ├── install-ubuntu-deps.sh # Ubuntu 24.04.5 LTS dependency & scrcpy 3.x installer
+│   └── build-deb.sh          # Native Debian/Ubuntu .deb packager (amd64/arm64)
 ├── src/
 │   ├── lib.rs                # Library crate root exporting domain modules
 │   ├── main.rs               # Entry point, mode dispatcher
 │   ├── commands.rs           # One-shot CLI handlers & logging setup
 │   ├── cli.rs                # CLI argument parser (Clap with Option overrides)
+│   ├── doctor.rs             # System dependency, scrcpy >= 3.0, v4l2 & Secure Boot diagnostics
 │   ├── config/               # Config models, validation, runtime precedence, user state
 │   ├── installer/            # Native user & system installer with root helper & visudo check
 │   ├── instance.rs           # Single-instance mutual exclusion lock (flock)
@@ -111,6 +114,9 @@ phonecam/
 │   ├── test-perf-e2e.sh      # Memory usage (RSS), CPU benchmarks, and teardown E2E tests
 │   ├── test-browser-e2e.sh   # Headless Brave/Chromium WebRTC video capture E2E test
 │   ├── test-reconnect-e2e.sh # Cable disconnect & auto-reconnect fault-tolerance E2E test with OCR verification
+│   ├── Dockerfile.ubuntu24   # Two-stage Ubuntu 24.04 LTS build, .deb packaging & clean runtime E2E image
+│   ├── ubuntu24-container-verify.sh # Clean Ubuntu 24.04 runtime E2E verification script
+│   ├── test-ubuntu24-docker-e2e.sh  # Host runner for Ubuntu 24.04 Docker E2E test suite
 │   ├── webcam-test.html      # Interactive WebRTC device verification test page
 │   ├── reconnect_tests.rs    # Fault tolerance & reconnection unit tests
 │   ├── test-e2e.sh           # CLI, desktop & asset E2E script

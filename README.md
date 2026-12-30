@@ -5,7 +5,7 @@
 <h1 align="center">PhoneCam</h1>
 
 <p align="center">
-  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.3.0-blue.svg?style=flat-square" alt="Version v0.3.0"></a>
+  <a href="https://github.com/rodvieirasilva/phonecam/releases"><img src="https://img.shields.io/badge/version-v0.3.1-blue.svg?style=flat-square" alt="Version v0.3.1"></a>
   <img src="https://img.shields.io/badge/Rust-2024_Edition-orange.svg?style=flat-square" alt="Rust 2024">
   <img src="https://img.shields.io/badge/Platform-Omarchy_Linux-purple.svg?style=flat-square" alt="Omarchy Linux">
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="MIT License">
@@ -97,7 +97,7 @@ graph LR
 
 | Component | Package / Tool | Purpose |
 |---|---|---|
-| **Runtime** | `scrcpy` (5.x+) | Android camera video capture engine |
+| **Runtime** | `scrcpy` (>= 3.0) | Android camera video capture engine (Ubuntu 24.04 `apt` ships 1.25 — install 3.x) |
 | **Runtime** | `android-tools` (`adb`) | Android Debug Bridge device communication & Wi-Fi TCP/IP |
 | **Runtime** | `v4l2loopback-dkms` | Linux kernel virtual video loopback module (`/dev/video10`) |
 | **Runtime** | `linux-headers` | Kernel header files required to build/load the v4l2loopback module |
@@ -124,12 +124,37 @@ sudo pacman -S --needed rust cargo scrcpy android-tools v4l2loopback-dkms linux-
 sudo pacman -S --needed tesseract tesseract-data-eng imagemagick brave
 ```
 
-#### Ubuntu / Debian
+#### Ubuntu 24.04.5 LTS (Noble Numbat) & Debian
+
+> [!IMPORTANT]
+> Ubuntu 24.04 `apt` ships **`scrcpy 1.25`** (too old — PhoneCam requires **`scrcpy >= 3.0`** for camera streaming) and **`rustc 1.75`** (too old for Rust 2024 — source builds require Rust `>= 1.85` via `rustup`).
+> Ubuntu 24.04.5 also ships an HWE kernel, so `linux-headers-$(uname -r)` is required for `v4l2loopback-dkms`.
+
+**Recommended: install runtime dependencies + `scrcpy 3.x` with the helper script, then install the prebuilt `.deb` package (no Rust toolchain needed):**
+
 ```bash
-sudo apt update
-sudo apt install -y cargo rustc pkg-config scrcpy adb v4l2loopback-dkms linux-headers-generic \
-    libgtk-4-dev libadwaita-1-dev ffmpeg tesseract-ocr tesseract-ocr-eng imagemagick chromium-browser
+# 1. Install HWE kernel headers, v4l2loopback-dkms, GTK4/Libadwaita, adb, ffmpeg, and scrcpy 3.x
+./scripts/install-ubuntu-deps.sh
+
+# 2. Install the prebuilt .deb release package (amd64 or arm64)
+sudo apt install ./phonecam_0.3.1_amd64.deb
+
+# 3. Configure passwordless /dev/video10 helper & sudoers once
+sudo phonecam install
+
+# 4. Verify environment readiness
+phonecam doctor
 ```
+
+If you prefer building from source on Ubuntu 24.04.5, pass `--with-rust` (installs Rust `>= 1.85` via `rustup`, never `apt install cargo rustc`):
+```bash
+./scripts/install-ubuntu-deps.sh --with-rust
+cargo build --release --locked
+./scripts/build-deb.sh   # optional: build dist/phonecam_<version>_<arch>.deb
+```
+
+> [!WARNING]
+> **UEFI Secure Boot on Ubuntu 24.04.5**: If `modprobe v4l2loopback` fails with `Key was rejected by service`, check `mokutil --sb-state`, enroll the DKMS MOK key (`sudo update-secureboot-policy --enroll-key` and reboot to enroll), or disable Secure Boot in firmware.
 
 #### Fedora
 ```bash
@@ -152,18 +177,23 @@ Running `sudo phonecam install` (or running `./phonecam install` and accepting t
 > [!NOTE]
 > If you prefer a user-space only setup without system modification, run `phonecam install --user` (installs solely to `~/.local/bin` and `~/.local/share`).
 
-### Option 1: Install from Downloaded Prebuilt Binary (Recommended)
+### Option 1: Install from Prebuilt `.deb` (Ubuntu / Debian) or Tarball (Recommended)
 You can install PhoneCam directly without requiring Rust or Cargo:
 
 ```bash
-# 1. Download release archive for your architecture (x86_64 or aarch64 / arm64)
-curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.0/phonecam-v0.3.0-x86_64-linux.tar.gz
+# Ubuntu 24.04.5 LTS (.deb package, amd64 or arm64):
+curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.1/phonecam_0.3.1_amd64.deb
+sudo apt install ./phonecam_0.3.1_amd64.deb
+sudo phonecam install
 
-# 2. Extract archive
-tar -xzf phonecam-v0.3.0-x86_64-linux.tar.gz
-cd phonecam-v0.3.0-x86_64-linux
+# Or download the generic Linux tarball (x86_64 or aarch64 / arm64):
+curl -LO https://github.com/rodvieirasilva/phonecam/releases/download/v0.3.1/phonecam-v0.3.1-x86_64-linux.tar.gz
 
-# 3. Run native installer with sudo (one-time setup for zero runtime password prompts)
+# Extract archive
+tar -xzf phonecam-v0.3.1-x86_64-linux.tar.gz
+cd phonecam-v0.3.1-x86_64-linux
+
+# Run native installer with sudo (one-time setup for zero runtime password prompts)
 sudo ./phonecam install
 ```
 
@@ -227,6 +257,10 @@ phonecam --list-cameras
 
 # Inspect status
 phonecam --status
+
+# Diagnose system dependencies, scrcpy >= 3.0, v4l2loopback, and Secure Boot
+phonecam doctor
+phonecam doctor --json
 
 # Enable TCP/IP on USB-connected phone
 phonecam --tcpip 5555
@@ -317,6 +351,9 @@ mise run test:reconnect # or: ./tests/test-reconnect-e2e.sh
 
 # Run complete package lifecycle verification
 mise run test:e2e     # or: ./tests/test-package-e2e.sh
+
+# Run full Ubuntu 24.04 LTS Docker E2E suite (build, GTK4 tests, .deb install & clean runtime verify)
+mise run test:ubuntu24 # or: ./tests/test-ubuntu24-docker-e2e.sh
 ```
 
 ### Connection Fault Tolerance & Auto-Reconnection

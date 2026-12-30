@@ -79,6 +79,15 @@ jobs:
       - name: Build Release Binary (x86_64)
         run: cargo build --release --locked
 
+      - name: Run PhoneCam Doctor (JSON smoke check)
+        run: |
+          ./target/release/phonecam doctor --json > "$RUNNER_TEMP/doctor.json" || true
+          cat "$RUNNER_TEMP/doctor.json"
+          python3 -m json.tool "$RUNNER_TEMP/doctor.json" > /dev/null
+
+      - name: Build & Verify Debian Package (.deb)
+        run: ./scripts/build-deb.sh --binary target/release/phonecam
+
       - name: Build ARM64 Binary (aarch64)
         run: |
           rustup target add aarch64-unknown-linux-musl

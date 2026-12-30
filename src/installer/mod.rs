@@ -14,6 +14,38 @@ pub const ICON_SVG: &str = include_str!("../../assets/phonecam.svg");
 pub const ICON_PNG: &[u8] = include_bytes!("../../assets/phonecam.png");
 pub const CONFIG_TEMPLATE: &str = include_str!("../../config.example.toml");
 
+/// Render a `.desktop` entry for user-only (`--user`) installations with an absolute `Exec=` path
+/// so desktop launchers (e.g. Ubuntu GNOME) work even when `~/.local/bin` is absent from GUI `$PATH`.
+pub fn render_user_desktop_entry(bin_path: &Path) -> String {
+    let raw = bin_path.to_string_lossy();
+    let needs_quote = raw
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | '`' | ';' | '&' | '|'));
+    let exec_value = if needs_quote {
+        let escaped = raw
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`");
+        format!("\"{}\"", escaped)
+    } else {
+        raw.into_owned()
+    };
+
+    let mut rendered: Vec<String> = DESKTOP_TEMPLATE
+        .lines()
+        .map(|line| {
+            if line == "Exec=phonecam" {
+                format!("Exec={}", exec_value)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    rendered.push(String::new());
+    rendered.join("\n")
+}
+
 pub struct Installer;
 
 impl Installer {
@@ -157,11 +189,19 @@ impl Installer {
         let apps_dir = home.join(".local/share/applications");
         fs::create_dir_all(&apps_dir)?;
         let user_desktop = apps_dir.join("phonecam.desktop");
-        write_file_atomic(&user_desktop, DESKTOP_TEMPLATE.as_bytes())?;
+        let desktop_content = render_user_desktop_entry(&user_bin);
+        write_file_atomic(&user_desktop, desktop_content.as_bytes())?;
 
+        let hicolor_dir = home.join(".local/share/icons/hicolor");
+        if hicolor_dir.exists() {
+            let _ = Command::new("gtk-update-icon-cache")
+                .args(["-f", "-t"])
+                .arg(&hicolor_dir)
+                .output();
+        }
         let _ = Command::new("update-desktop-database")
             .arg(&apps_dir)
-            .status();
+            .output();
 
         system::restore_sudo_ownership(home);
 
@@ -231,7 +271,14 @@ impl Installer {
             let _ = fs::remove_file(&user_desktop);
             let _ = Command::new("update-desktop-database")
                 .arg(home.join(".local/share/applications"))
-                .status();
+                .output();
+        }
+        let hicolor_dir = home.join(".local/share/icons/hicolor");
+        if hicolor_dir.exists() {
+            let _ = Command::new("gtk-update-icon-cache")
+                .args(["-f", "-t"])
+                .arg(&hicolor_dir)
+                .output();
         }
 
         if manage_system {
