@@ -209,13 +209,39 @@ async fn attach_request_id(req: Request, next: Next) -> Response {
         .map(str::to_string)
         .unwrap_or_else(|| crate::util::generate_random_hex(8));
 
+    let started = std::time::Instant::now();
+    let method = req.method().to_string();
+    let path = req.uri().path().to_string();
     let span = tracing::info_span!(
         "http_request",
         request_id = %req_id,
-        method = %req.method(),
-        path = %req.uri().path(),
+        method = %method,
+        path = %path,
     );
     let mut response = next.run(req).instrument(span).await;
+    let status = response.status();
+    let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if path == "/healthz" {
+        tracing::debug!(
+            event_name = "http.request.completed",
+            request_id = %req_id,
+            endpoint = %path,
+            http_method = %method,
+            http_status = status.as_u16(),
+            duration_ms,
+            "HTTP request completed"
+        );
+    } else {
+        tracing::info!(
+            event_name = "http.request.completed",
+            request_id = %req_id,
+            endpoint = %path,
+            http_method = %method,
+            http_status = status.as_u16(),
+            duration_ms,
+            "HTTP request completed"
+        );
+    }
     if let Ok(val) = HeaderValue::from_str(&req_id) {
         response
             .headers_mut()

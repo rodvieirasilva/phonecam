@@ -78,10 +78,21 @@ http_timeout_ms = 8000
 startup_wait_ms = 800
 wifi_settle_ms = 600
 
-# Logging & diagnostics (overridable via LOG_LEVEL / --log-level, PHONECAM_LOG_FILE, PHONECAM_MAX_LOG_LINES)
+# Logging & diagnostics (overridable via OBSERVABILITY_LOG_LEVEL / LOG_LEVEL / --log-level,
+# OBSERVABILITY_LOG_FORMAT / LOG_FORMAT / --log-format, PHONECAM_LOG_FILE, PHONECAM_MAX_LOG_LINES)
 log_level = "info"
+# Log format: "json" (one JSON object per line, default) or "text" (human readable)
+log_format = "json"
 max_log_lines = 60
 # log_file = "~/.local/state/phonecam/phonecam.log"
+
+# Observability / direct OTLP/HTTP log export to OpenObserve is configured through the
+# environment (or a gitignored project .env) - see .env.example and README.md:
+#   OBSERVABILITY_ENABLED (default false), OBSERVABILITY_SERVICE (phonecam),
+#   OBSERVABILITY_ENV (homelab), OBSERVABILITY_HOST (OS hostname),
+#   OBSERVABILITY_VERSION / OBSERVABILITY_GIT_SHA / OBSERVABILITY_RELEASE_DATETIME,
+#   OBSERVABILITY_OTLP_ENDPOINT (http://observe.home.arpa/api/default/v1/logs),
+#   OBSERVABILITY_STREAM (homelab_logs), OPENOBSERVE_USER, OPENOBSERVE_PASSWORD.
 
 # UI theming & documentation links (overridable via PHONECAM_DEFAULT_ACCENT, PHONECAM_DOCS_URL)
 default_accent = "#7aa2f7"

@@ -75,6 +75,7 @@ phonecam/
 │   ├── config/               # Config models, validation, runtime precedence, user state
 │   ├── installer/            # Native user & system installer with root helper & visudo check
 │   ├── instance.rs           # Single-instance mutual exclusion lock (flock)
+│   ├── observability/        # Structured JSON/text logs, redaction, build/env config & optional OTLP/HTTP exporter
 │   ├── adb/                  # ADB device detection, parsing, Android 12+ compat, Wi-Fi & cameras
 │   ├── v4l2/                 # Kernel module setup, VIDIOC_QUERYCAP probe, WirePlumber & teardown
 │   ├── pipeline/             # scrcpy/ffmpeg stream lifecycle, args, logs & standby recovery

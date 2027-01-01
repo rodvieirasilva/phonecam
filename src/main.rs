@@ -25,7 +25,12 @@ fn main() -> Result<()> {
         .enable_all()
         .build()
         .context("Failed to initialize Tokio runtime")?;
-    rt.block_on(async_main())
+    let result = rt.block_on(async_main());
+    if let Err(err) = &result {
+        phonecam::observability::log_anyhow_error(err);
+    }
+    phonecam::observability::flush(Duration::from_millis(2000));
+    result
 }
 
 async fn async_main() -> Result<()> {
@@ -34,10 +39,21 @@ async fn async_main() -> Result<()> {
     let is_tui = cli.tui && !cli.gui;
     init_logging(
         cli.log_level.as_deref(),
+        cli.log_format.as_deref(),
         cli.log_file.as_deref(),
         &user_cfg,
         is_tui,
     );
+    let mode = if is_tui {
+        "tui"
+    } else if cli.start {
+        "headless"
+    } else if cli.gui {
+        "gui"
+    } else {
+        "cli"
+    };
+    info!(event_name = "app.startup", mode = %mode, "PhoneCam starting");
 
     if handle_one_shot(&cli, &user_cfg)? {
         return Ok(());
@@ -63,6 +79,21 @@ async fn async_main() -> Result<()> {
     let panic_video_nr = config.video_nr;
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic payload".to_string());
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        phonecam::observability::log_error(&phonecam::observability::ExceptionRecord::new(
+            "panic",
+            format!("{payload} ({location})"),
+            std::backtrace::Backtrace::force_capture().to_string(),
+        ));
         let _ = phonecam::v4l2::detach_loopback_device(panic_video_nr);
         prev_hook(info);
     }));

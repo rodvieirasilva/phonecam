@@ -161,8 +161,14 @@ pub struct Cli {
     pub http_timeout_ms: Option<u64>,
 
     /// Log verbosity level (silent, error, warn, info, debug, trace)
-    #[arg(long, env = "LOG_LEVEL")]
+    /// (env: OBSERVABILITY_LOG_LEVEL, LOG_LEVEL, RUST_LOG)
+    #[arg(long)]
     pub log_level: Option<String>,
+
+    /// Log output format: json (default) or text
+    /// (env: OBSERVABILITY_LOG_FORMAT, LOG_FORMAT)
+    #[arg(long)]
+    pub log_format: Option<String>,
 
     /// Stream subprocess log file path (default: ${XDG_STATE_HOME:-~/.local/state}/phonecam/phonecam.log)
     #[arg(long, env = "PHONECAM_LOG_FILE")]

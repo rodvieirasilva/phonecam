@@ -29,6 +29,7 @@ pub const DEFAULT_STARTUP_WAIT_MS: u64 = 800;
 pub const DEFAULT_WIFI_SETTLE_MS: u64 = 600;
 pub const DEFAULT_MAX_LOG_LINES: usize = 60;
 pub const DEFAULT_LOG_LEVEL: &str = "info";
+pub const DEFAULT_LOG_FORMAT: &str = "json";
 pub const DEFAULT_ACCENT_COLOR: &str = "#7aa2f7";
 pub const DEFAULT_DOCS_URL: &str = "https://github.com/rom1v/scrcpy/blob/master/doc/connection.md";
 pub const DEFAULT_API_TOKEN_MODE: &str = "random";
@@ -102,6 +103,9 @@ pub(crate) fn default_max_log_lines() -> usize {
 }
 pub(crate) fn default_log_level() -> String {
     DEFAULT_LOG_LEVEL.to_string()
+}
+pub(crate) fn default_log_format() -> String {
+    DEFAULT_LOG_FORMAT.to_string()
 }
 pub(crate) fn default_accent() -> String {
     DEFAULT_ACCENT_COLOR.to_string()

@@ -1,5 +1,4 @@
 use anyhow::Result;
-use std::fs::{self, OpenOptions};
 
 use crate::adb;
 use crate::cli::{Cli, Commands};
@@ -7,78 +6,7 @@ use crate::config::{UserStateConfig, build_info};
 use crate::v4l2;
 
 pub use crate::config::build_runtime_config;
-
-pub fn init_logging(
-    cli_level: Option<&str>,
-    cli_log_file: Option<&str>,
-    user_cfg: &UserStateConfig,
-    is_tui: bool,
-) {
-    let resolved_level = cli_level
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var("RUST_LOG")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        })
-        .unwrap_or_else(|| user_cfg.log_level.clone());
-
-    let filter_str = if resolved_level.eq_ignore_ascii_case("silent") {
-        "off".to_string()
-    } else {
-        resolved_level
-    };
-
-    let filter = tracing_subscriber::EnvFilter::try_new(&filter_str)
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-
-    // Never write tracing logs to stderr while the raw-mode TUI owns the screen
-    if is_tui {
-        let log_path = cli_log_file
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var("PHONECAM_LOG_FILE")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from)
-            })
-            .or_else(|| {
-                user_cfg
-                    .log_file
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from)
-            })
-            .unwrap_or_else(crate::util::default_log_file);
-        if let Some(parent) = log_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_path) {
-            let _ = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(std::sync::Mutex::new(file))
-                .with_env_filter(filter)
-                .try_init();
-            return;
-        }
-        let _ = tracing_subscriber::fmt()
-            .with_writer(std::io::sink)
-            .with_env_filter(filter)
-            .try_init();
-        return;
-    }
-
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .try_init();
-}
+pub use crate::observability::init_logging;
 
 /// Handle one-shot CLI commands/actions. Returns `Ok(true)` if handled and process should exit.
 pub fn handle_one_shot(cli: &Cli, user_cfg: &UserStateConfig) -> Result<bool> {

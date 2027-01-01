@@ -65,6 +65,8 @@ pub struct UserStateConfig {
     pub max_log_lines: usize,
     #[serde(default = "default_log_level")]
     pub log_level: String,
+    #[serde(default = "default_log_format")]
+    pub log_format: String,
     #[serde(default)]
     pub log_file: Option<String>,
     #[serde(default = "default_accent")]
@@ -110,6 +112,7 @@ impl Default for UserStateConfig {
             wifi_settle_ms: DEFAULT_WIFI_SETTLE_MS,
             max_log_lines: DEFAULT_MAX_LOG_LINES,
             log_level: DEFAULT_LOG_LEVEL.to_string(),
+            log_format: DEFAULT_LOG_FORMAT.to_string(),
             log_file: None,
             default_accent: DEFAULT_ACCENT_COLOR.to_string(),
             docs_url: DEFAULT_DOCS_URL.to_string(),

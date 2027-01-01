@@ -312,6 +312,64 @@ auto_start = false
 
 ---
 
+## Observability & Structured Logging
+
+PhoneCam emits structured logs to `stderr` (or to a log file for the TUI, so the raw-mode
+screen is never corrupted) and can optionally ship them directly to OpenObserve over
+OTLP/HTTP JSON. Configuration comes from the environment, a gitignored project `.env`
+(see [`.env.example`](.env.example)), CLI flags and `config.toml` (CLI > env > `.env` >
+`config.toml` > defaults). `.env` is loaded from `PHONECAM_ENV_FILE`, then `./.env`, then
+`${XDG_CONFIG_HOME:-~/.config}/phonecam/.env`.
+
+### Environment variables
+
+| Variable | Meaning | Default |
+| :--- | :--- | :--- |
+| `OBSERVABILITY_ENABLED` | Master switch for direct OTLP/HTTP export; `false` disables all network calls | `false` |
+| `OBSERVABILITY_SERVICE` | Service identity (`service.name`, `service`, `process`) | `phonecam` |
+| `OBSERVABILITY_ENV` | Environment (`homelab`, `prd`, `stg`, `dev`) | `homelab` |
+| `OBSERVABILITY_HOST` | Machine identity (`host.name`, `host`) | OS hostname |
+| `OBSERVABILITY_VERSION` | App SemVer override | `CARGO_PKG_VERSION` (build value) |
+| `OBSERVABILITY_GIT_SHA` | Git SHA override | build.rs `PHONECAM_GIT_SHA` |
+| `OBSERVABILITY_RELEASE_DATETIME` | UTC release/build time override | build.rs `PHONECAM_BUILD_TIMESTAMP` |
+| `OBSERVABILITY_OTLP_ENDPOINT` | Direct OTLP/HTTP logs endpoint (`http://`; no TLS in the built-in exporter) | `http://observe.home.arpa/api/default/v1/logs` |
+| `OBSERVABILITY_STREAM` | OpenObserve `stream-name` header | `homelab_logs` |
+| `OPENOBSERVE_USER` / `OPENOBSERVE_PASSWORD` | HTTP Basic auth for OpenObserve | none (read from env / `.env`) |
+| `OBSERVABILITY_LOG_LEVEL` / `LOG_LEVEL` / `RUST_LOG` / `--log-level` | Log level or `EnvFilter` directive (`silent` = `off`) | config.toml `log_level` = `info` |
+| `OBSERVABILITY_LOG_FORMAT` / `LOG_FORMAT` / `--log-format` | Output format: `json` or `text` | config.toml `log_format` = `json` |
+| `OBSERVABILITY_QUEUE_CAPACITY` | Bounded non-blocking OTLP queue capacity | `1024` |
+| `OBSERVABILITY_FLUSH_INTERVAL_MS` | Exporter batch flush interval | `500` |
+| `OBSERVABILITY_HTTP_TIMEOUT_MS` | Exporter connect/read/write timeout | `5000` |
+| `PHONECAM_ENV_FILE` | Explicit `.env` path | `./.env` (or XDG config fallback) |
+| `PHONECAM_LOG_FILE` | TUI/tracing log file path | `${XDG_STATE_HOME:-~/.local/state}/phonecam/phonecam.log` |
+
+The exporter is a bounded, non-blocking queue served by a dedicated `phonecam-otlp`
+thread: if the backend is slow or unreachable the UI never blocks or crashes, log lines
+still reach the local sink, and the queue drops records with a rate-limited local
+warning. `OBSERVABILITY_ENABLED=false` starts no thread and makes no network calls.
+
+### Log record schema
+
+Each JSON line contains `timestamp`, `observed_timestamp`, `level`, `severity_text`,
+`severity_number`, `service`, `env`, `host`, `version`, `git_sha`, `release_datetime`,
+`logger`, `message`. Request-scoped logs add `request_id`, `endpoint`, `http_method`,
+`http_status`, `duration_ms` (and keep the existing `method`/`path` span fields). Errors
+are one record with `event_name = "exception"` and a nested `exception` object
+(`type`, `message`, `stacktrace`). All records are redacted centrally (passwords, tokens,
+secrets, `Authorization`, cookies, URL userinfo, sensitive query parameters and private
+key blocks), CR/LF and control characters are escaped, and fields are length-capped.
+
+Alias mapping: `service`/`process` -> `service.name`, `env` -> `deployment.environment.name`,
+`host` -> `host.name`, `version` -> `service.version`, `git_sha` -> `vcs.revision`,
+`release_datetime` -> release/build timestamp, `http_method` -> `http.request.method`,
+`http_status` -> `http.response.status_code`, `endpoint` -> route/URI template.
+
+Tests: `cargo test --test observability_tests` (config, redaction, payload serialization,
+non-blocking bounded queue). The live OpenObserve round-trip is an ignored test:
+`set -a; source ~/.credentials; set +a; cargo test --test observability_live -- --ignored --nocapture`.
+
+---
+
 ## Testing & Verification
 
 PhoneCam features an extensive automated test suite covering unit tests, integration tests, GTK4 widget interactions, TUI PTY sessions, live video stream OCR verification, and ARM64 cross-compilation:

@@ -5,6 +5,7 @@ pub mod config;
 pub mod doctor;
 pub mod installer;
 pub mod instance;
+pub mod observability;
 pub mod pipeline;
 pub mod server;
 pub mod tui;
